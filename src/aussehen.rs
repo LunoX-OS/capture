@@ -77,20 +77,25 @@ pub struct Aussehen {
     pub bunt: bool,
     /// Wie gross alles ist, in Prozent
     pub groesse: f32,
-    /// `glas` oder `schlicht`. Schlicht aendert nur, was gezeigt wird, die Regler bleiben stehen
+    /// `glas`, `schlicht` oder `polar`. Das aendert nur, was gezeigt wird, die Regler bleiben stehen
     pub stil: String,
+    /// Was in „Polarlicht“ faellt, eines aus `JAHRESZEITEN`
+    pub jahreszeit: String,
 }
 /// Name und Prozent
 pub const GROESSEN: [(&str, f32); 3] = [("Kompakt", 88.0), ("Normal", 100.0), ("Groß", 115.0)];
 pub const GLAS: &str = "glas";
 pub const SCHLICHT: &str = "schlicht";
-pub const STILE: [(&str, &str); 2] = [("Glas", GLAS), ("Schlicht", SCHLICHT)];
+pub const POLAR: &str = "polar";
+pub const STILE: [(&str, &str); 3] = [("Polarlicht", POLAR), ("Glas", GLAS), ("Schlicht", SCHLICHT)];
+/// `auto` geht nach dem Kalender
+pub const JAHRESZEITEN: [&str; 6] = ["auto", "winter", "fruehling", "sommer", "herbst", "aus"];
 /// Name, dahinter `bewegung` und `hg_tempo`
 pub const BEWEGUNGEN: [(&str, f32, f32); 3] = [("Voll", 50.0, 50.0), ("Wenig", 75.0, 0.0), ("Aus", 0.0, 0.0)];
 impl Default for Aussehen {
     fn default() -> Self {
         let n = 50.0;
-        Self { hell: false, farbton: FARBTON, hintergrund: "rauchrot".into(), hg_staerke: 100.0, hg_tempo: n, toenung: n, unschaerfe: n, brechung: n, schatten: n, schein: n, plasma: n, zeigerlicht: n, roehre: n, bewegung: n, ecken: n, relief: n, relief_glanz: n, relief_licht: 25.0, relief_ecken: n, bunt: true, groesse: 100.0, stil: GLAS.into() }
+        Self { hell: false, farbton: FARBTON, hintergrund: "rauchrot".into(), hg_staerke: 100.0, hg_tempo: n, toenung: n, unschaerfe: n, brechung: n, schatten: n, schein: n, plasma: n, zeigerlicht: n, roehre: n, bewegung: n, ecken: n, relief: n, relief_glanz: n, relief_licht: 25.0, relief_ecken: n, bunt: true, groesse: 100.0, stil: GLAS.into(), jahreszeit: JAHRESZEITEN[0].into() }
     }
 }
 impl Aussehen {
@@ -121,8 +126,11 @@ impl Aussehen {
             *x = if x.is_finite() { x.clamp(0.0, 100.0) } else { vor };
         }
         self.groesse = if self.groesse.is_finite() { self.groesse.clamp(75.0, 130.0) } else { v.groesse };
-        if self.stil != SCHLICHT {
+        if ![SCHLICHT, POLAR].contains(&self.stil.as_str()) {
             self.stil = v.stil;
+        }
+        if !JAHRESZEITEN.contains(&self.jahreszeit.as_str()) {
+            self.jahreszeit = v.jahreszeit;
         }
         // Eigene Bilder liegen bei der App, die sie kennt. Hier gibt es sie nicht
         let da = HINTERGRUENDE.iter().any(|h| h.0 == self.hintergrund);
@@ -132,7 +140,7 @@ impl Aussehen {
     }
     /// Dieser Look, aber so gross und so bewegt wie `a`: Das gehoert zum Bildschirm und zum Menschen, nicht zum Look
     pub fn so_gross_wie(self, a: &Self) -> Self {
-        Self { groesse: a.groesse, bewegung: a.bewegung, hg_tempo: if a.hg_tempo < 0.5 { 0.0 } else { self.hg_tempo }, ..self }
+        Self { groesse: a.groesse, bewegung: a.bewegung, hg_tempo: if a.hg_tempo < 0.5 { 0.0 } else { self.hg_tempo }, jahreszeit: a.jahreszeit.clone(), ..self }
     }
     pub fn schlicht(&self) -> bool {
         self.stil == SCHLICHT

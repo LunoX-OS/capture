@@ -9,11 +9,16 @@ const KONTRAST: f32 = 4.6;
 /// Ungünstigster Untergrund unter Schrift: helle Stelle hinter dunklem Glas, dunkle Stelle hinter hellem
 const GLAS_DUNKEL: Farbe = rgb(0x2f2a2c);
 const GLAS_HELL: Farbe = rgb(0xe0d8d5);
+const POLAR_DUNKEL: Farbe = rgb(0x1f515e);
+const POLAR_HELL: Farbe = rgb(0xd6e8ee);
+/// Mitte des roten Knopfs, wie in polar.wgsl
+const POLAR_KNOPF: u32 = 0xdf2433;
 
 #[derive(Clone, Copy, PartialEq)]
 struct Palette {
     hell: f32,
     grad: f32,
+    polar: bool,
     t1: Farbe,
     t2: Farbe,
     t3: Farbe,
@@ -25,11 +30,32 @@ struct Palette {
     kappe: Farbe,
     auf_kappe: Farbe,
 }
-thread_local!(static JETZT: Cell<Palette> = Cell::new(Palette::neu(0.0, crate::aussehen::FARBTON)));
+thread_local!(static JETZT: Cell<Palette> = Cell::new(Palette::neu(0.0, crate::aussehen::FARBTON, false)));
 
 impl Palette {
-    fn neu(hell: f32, grad: f32) -> Self {
+    fn neu(hell: f32, grad: f32, polar: bool) -> Self {
         let m = |d: u32, h: u32| misch(rgb(d), rgb(h), hell);
+        if polar {
+            let lf = |d: Farbe, h: Farbe| misch(lesbar_auf(d, POLAR_DUNKEL, true), lesbar_auf(h, POLAR_HELL, false), hell);
+            let l = |d: u32, h: u32| lf(rgb(d), rgb(h));
+            // Mit eigenem Farbton kann der Knopf auch hellgruen sein, dann braucht er dunkle Schrift
+            let (creme, dunkel, knopf) = (rgb(0xfff6e9), rgb(0x241003), farbkreis(rgb(POLAR_KNOPF), grad));
+            return Self {
+                hell,
+                grad,
+                polar,
+                t1: m(0xeff4f6, 0x0d2329),
+                t2: l(0xdae5e8, 0x1b333a),
+                t3: l(0xa6bec5, 0x436069),
+                glut: l(0x96ebd1, 0x00795b),
+                glut2: farbkreis(m(0xf23a41, 0xd9202f), grad),
+                gut: l(0x62cb99, 0x1f8156),
+                rot: lf(farbkreis(rgb(0xff7f7c), grad), farbkreis(rgb(0xb3142a), grad)),
+                auf_glut: if kontrast(creme, knopf) >= kontrast(dunkel, knopf) { creme } else { dunkel },
+                kappe: m(0x7ee9c9, 0x00795b),
+                auf_kappe: m(0x061a14, 0xffffff),
+            };
+        }
         let l = |f: Farbe| misch(lesbar_auf(f, GLAS_DUNKEL, true), lesbar_auf(f, GLAS_HELL, false), hell);
         let (oben, unten) = (drehen(rgb(0xffc778), grad), drehen(rgb(0xff8424), grad));
         let schlechter = |f: Farbe| kontrast(f, oben).min(kontrast(f, unten));
@@ -39,6 +65,7 @@ impl Palette {
         Self {
             hell,
             grad,
+            polar,
             t1: m(0xf6f6f7, 0x1a1412),
             t2: m(0xc2c2cb, 0x433a36),
             t3: m(0xa0a0aa, 0x5a504b),
@@ -52,12 +79,32 @@ impl Palette {
         }
     }
 }
-/// `hell` 0 bis 1, `grad` Farbton des Looks (0 Rot, 120 Gruen, 240 Blau)
-pub fn setzen(hell: f32, grad: f32) {
+/// `hell` 0 bis 1, `grad` Farbton des Looks (0 Rot, 120 Gruen, 240 Blau). In „Polarlicht“ dreht nur das Rot mit
+pub fn setzen(hell: f32, grad: f32, polar: bool) {
     let p = JETZT.get();
-    if (p.hell, p.grad) != (hell, grad) {
-        JETZT.set(Palette::neu(hell, grad));
+    if (p.hell, p.grad, p.polar) != (hell, grad, polar) {
+        JETZT.set(Palette::neu(hell, grad, polar));
     }
+}
+/// Ueberschriften: in „Polarlicht“ in der Zweitfarbe
+pub fn kopf() -> Farbe {
+    if polar() { glut() } else { t1() }
+}
+/// Schrift, die auffallen soll: gewaehlt, offen, dringend. In „Polarlicht“ rot, sonst der Akzent
+pub fn wichtig() -> Farbe {
+    if polar() { rot() } else { glut() }
+}
+/// Dasselbe fuer Punkte, Linien und Balken
+pub fn funke() -> Farbe {
+    if polar() { glut2() } else { glut() }
+}
+/// Feste Farbe der bisherigen Stile. „Polarlicht“ kommt mit Petrol, Mint und Rot aus und nimmt dafuer `p`
+pub fn sonst(p: Farbe, h: u32) -> Farbe {
+    if polar() { p } else { lesbar(h) }
+}
+/// Gilt der Look „Polarlicht“?
+pub fn polar() -> bool {
+    JETZT.get().polar
 }
 macro_rules! farben {
     ($($n:ident)*) => { $(pub fn $n() -> Farbe { JETZT.get().$n })* };
@@ -71,24 +118,34 @@ pub fn hell() -> f32 {
 }
 /// Feine Linie oder Flaeche auf Glas: weiss im Dunkeln, dunkel im Hellen
 pub fn fein(a: f32) -> Farbe {
+    if polar() {
+        return misch(rgba(0xb4d4de, a), rgba(0x234e5a, a), hell());
+    }
     misch(rgba(0xffffff, a), rgba(0x2a1a12, a * 1.15), hell())
 }
 /// Fuellung einer Vertiefung
 pub fn tief(a: f32) -> Farbe {
+    if polar() {
+        return misch(rgba(0x000305, a * 0.62), rgba(0x386c7a, a * 0.16), hell());
+    }
     misch(rgba(0x0f0f12, a), rgba(0x9a8c84, a * 0.32), hell())
 }
 /// Kopf- und Fusszeile
 pub fn balken(a: f32) -> Farbe {
+    if polar() {
+        return [0.0; 4];
+    }
     misch(rgba(0x080709, a), rgba(0xf4efec, a), hell())
 }
 /// Warmer Ton, dreht mit der gewaehlten Farbe
 pub fn warm(h: u32, a: f32) -> Farbe {
-    let f = drehen(rgb(h), JETZT.get().grad);
+    let f = if polar() { farbkreis(misch(rgb(0xc9152a), rgb(0xff7a6e), leuchtdichte(rgb(h)).sqrt()), JETZT.get().grad) } else { drehen(rgb(h), JETZT.get().grad) };
     [f[0], f[1], f[2], a]
 }
 /// Feste Farbe, auf dem jetzigen Glas lesbar gemacht
 pub fn lesbar(h: u32) -> Farbe {
-    misch(lesbar_auf(rgb(h), GLAS_DUNKEL, true), lesbar_auf(rgb(h), GLAS_HELL, false), hell())
+    let (d, w) = if polar() { (POLAR_DUNKEL, POLAR_HELL) } else { (GLAS_DUNKEL, GLAS_HELL) };
+    misch(lesbar_auf(rgb(h), d, true), lesbar_auf(rgb(h), w, false), hell())
 }
 
 /// Rot als Warnfarbe faellt neben einem roten Akzent nicht auf
@@ -151,11 +208,16 @@ mod tests {
     #[test]
     fn schrift_ist_in_jeder_farbe_lesbar() {
         for grad in (0..360).step_by(5) {
-            for (hell, grund) in [(0.0, GLAS_DUNKEL), (1.0, GLAS_HELL)] {
-                let p = Palette::neu(hell, grad as f32);
+            for (hell, grund, polar) in [(0.0, GLAS_DUNKEL, false), (1.0, GLAS_HELL, false), (0.0, POLAR_DUNKEL, true), (1.0, POLAR_HELL, true)] {
+                let p = Palette::neu(hell, grad as f32, polar);
                 for (n, f) in [("t1", p.t1), ("t2", p.t2), ("t3", p.t3), ("glut", p.glut), ("gut", p.gut), ("rot", p.rot)] {
                     let k = kontrast(f, grund);
                     assert!(k >= 4.5, "{n} bei {grad} Grad, hell {hell}: {k:.2}");
+                }
+                if polar {
+                    let k = kontrast(p.auf_glut, farbkreis(rgb(POLAR_KNOPF), grad as f32));
+                    assert!(k >= 3.8, "Knopfschrift bei {grad} Grad: {k:.2}");
+                    continue;
                 }
                 // Akzentschrift auf der hellen Kappe, auch auf ihrer schattigen Seite
                 for s in [1.0, 0.93] {

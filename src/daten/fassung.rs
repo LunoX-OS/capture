@@ -121,9 +121,12 @@ pub fn startworte() -> Vec<String> {
     }
     mit
 }
+/// Wo liegt die Fassung `bau`, seit eine andere ihren Platz hat? Fremdes mit passendem Namen zaehlt nicht
+fn vorige(platz: &Path, bau: u64) -> Option<PathBuf> {
+    reste(platz).find(|p| exe::lesen(p).is_some_and(|e| e.kennung == crate::name::KENNUNG && e.bau == bau))
+}
 fn zurueckholen(platz: &Path) {
-    // Nur was noch laeuft, ist sicher die vorige Fassung
-    if let Some(alt) = reste(platz).find(|p| p.exists() && gesperrt(p)) {
+    if let Some(alt) = vorige(platz, eigene()) {
         let _ = std::fs::remove_file(platz);
         if std::fs::rename(&alt, platz).is_err() {
             let _ = std::fs::copy(&alt, platz);
@@ -185,6 +188,21 @@ mod tests {
         std::fs::copy(std::env::current_exe().unwrap(), o.join("Neu/P.exe")).unwrap();
         assert!(einspielen(&o.join("Neu/P.exe"), crate::name::KENNUNG, eigene(), &o.join("P.exe")).is_ok());
         assert!(o.join("P.exe").exists() && !neben(&o.join("P.exe"), "alt").exists());
+        let _ = std::fs::remove_dir_all(o);
+    }
+    #[test]
+    fn holt_nur_die_eigene_fassung_zurueck() {
+        let o = ordner("zurueck");
+        let platz = o.join("P.exe");
+        std::fs::write(&platz, b"neu und kaputt").unwrap();
+        std::fs::write(neben(&platz, "alt"), b"fremd").unwrap();
+        zurueckholen(&platz);
+        assert_eq!(std::fs::read(&platz).unwrap(), b"neu und kaputt");
+        std::fs::copy(std::env::current_exe().unwrap(), neben(&platz, "alt 2")).unwrap();
+        assert_eq!(vorige(&platz, eigene() + 1), None);
+        zurueckholen(&platz);
+        assert_eq!(exe::lesen(&platz).unwrap().bau, eigene());
+        assert_eq!(std::fs::read(neben(&platz, "alt")).unwrap(), b"fremd");
         let _ = std::fs::remove_dir_all(o);
     }
     #[test]

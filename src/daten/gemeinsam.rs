@@ -141,6 +141,10 @@ impl Gemeinsam {
             None => _ = f.remove("server"),
         }
     }
+    /// Nur den Bildschirm. `fertig` gehoert Lunox OS allein.
+    pub fn bildschirm(&mut self, name: &str) {
+        objekt(&mut self.0, "einrichtung").insert("bildschirm".into(), name.into());
+    }
 }
 /// Was Lunox OS nach dem Herunterladen einmal fragt. Bei `fertig` fragt kein Programm dasselbe noch einmal.
 #[derive(Clone, PartialEq, Debug, Default)]
@@ -154,10 +158,12 @@ pub struct Einrichtung {
 
 /// Hintergruende, die von sich aus still und dunkel sind. Der erste ist die Vorgabe im schlichten Stil.
 pub const RUHIG: [&str; 6] = ["anthrazit", "verlauf", "seide", "schichten", "horizont", "sterne"];
-/// Was beim Zeichnen gilt: `stil` „schlicht“ nimmt Leuchten und Bewegung im Grund weg, `bewegung` 0 haelt alles an.
+/// Was beim Zeichnen gilt: `stil` „schlicht“ nimmt Leuchten und Bewegung im Grund weg, „polar“ hat einen eigenen stillen
+/// Grund, vor dem hoechstens die Jahreszeit faellt, `bewegung` 0 haelt alles an.
 /// Gespeichert bleibt, was eingestellt ist. So kommt man ohne Verlust zurueck.
 pub fn wirksam(look: &mut Felder) {
     let schlicht = look.get("stil").and_then(Value::as_str) == Some("schlicht");
+    let polar = look.get("stil").and_then(Value::as_str) == Some("polar");
     let still = look.get("bewegung").and_then(Value::as_f64).is_some_and(|b| b < 1.0);
     let mut hoechstens = |felder: &[(&str, f64)]| {
         for (k, h) in felder {
@@ -168,6 +174,10 @@ pub fn wirksam(look: &mut Felder) {
     };
     if schlicht {
         hoechstens(&[("plasma", 0.0), ("zeigerlicht", 0.0), ("roehre", 0.0), ("schein", 10.0), ("brechung", 10.0), ("hg_tempo", 0.0)]);
+    }
+    if polar {
+        // Der Grund steht, nur was faellt, geht nach `hg_tempo`
+        hoechstens(&[("plasma", 0.0), ("zeigerlicht", 0.0), ("schein", 10.0)]);
     }
     if still {
         hoechstens(&[("hg_tempo", 0.0), ("zeigerlicht", 0.0)]);
@@ -462,6 +472,9 @@ mod tests {
             x["hintergrund"] = json!(bleibt);
             assert_eq!(auf(x.clone())["hintergrund"], json!(bleibt));
         }
+        x["stil"] = json!("polar");
+        x["hintergrund"] = json!("rauchrot");
+        assert_eq!(auf(x.clone()), json!({"stil":"polar","hintergrund":"rauchrot","plasma":0.0,"schein":5.0,"hg_tempo":50.0,"zeigerlicht":0.0,"bewegung":50.0}));
         let mut x = laut;
         x["bewegung"] = json!(0);
         let y = auf(x);

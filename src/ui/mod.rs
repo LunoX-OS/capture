@@ -1,4 +1,4 @@
-//! Oberflaeche: Kopf, Leiste, Fuss und drei Tafeln ueber die volle Hoehe. Aussehen und Masse wie in Lunox Deck.
+//! Oberflaeche: Kopf, Leiste und zwei Tafeln ueber die volle Hoehe. Aussehen und Masse wie in Lunox Deck.
 
 mod bilder;
 mod clips;
@@ -13,12 +13,12 @@ mod schreiben;
 mod teile;
 mod updates;
 
-use crate::aussehen::{look_von_deck, Aussehen};
+use crate::aussehen::{look_von_deck, Aussehen, POLAR};
 use crate::bewegung::{anteil, flugkurve, sanft, Bewegung};
 use crate::daten::abgleich::Abgleich;
 use crate::daten::eigene::{self, Eigene};
 use crate::daten::sammlung::{self, Datei, Sammlung};
-use crate::daten::{exe, griff, Orte};
+use crate::daten::{exe, griff, neuigkeit, Orte};
 use crate::dienst::{self, Befehl};
 use crate::einstellungen::Einstellungen;
 use crate::malen::*;
@@ -28,14 +28,15 @@ use std::sync::mpsc::{channel, Receiver, Sender};
 use std::sync::Arc;
 use std::time::SystemTime;
 
-pub const KOPF_H: f32 = 32.0;
-const FUSS_H: f32 = 28.0;
+pub const KOPF_H: f32 = 46.0;
 const KNOPF_B: f32 = 46.0;
 /// Abstand zwischen den Tafeln und zum Fensterrand
-const SPALT: f32 = 8.0;
-const TAFEL_RADIUS: f32 = 16.0;
-const LEISTE_B: f32 = 212.0;
-const EINZELN_B: f32 = 372.0;
+const SPALT: f32 = 12.0;
+const TAFEL_RADIUS: f32 = 18.0;
+const LEISTE_B: f32 = 192.0;
+const EINZELN_B: f32 = 292.0;
+/// Beim Bearbeiten steht rechts mehr
+const SCHNITT_B: f32 = 372.0;
 
 /// Ruft das Fenster zum Zeichnen, aus jedem Faden
 pub type Wecker = Arc<dyn Fn() + Send + Sync>;
@@ -55,7 +56,7 @@ pub enum Blatt {
     Screenshots,
     Einstellungen,
 }
-pub const BLAETTER: [(Blatt, &str, &str); 3] = [(Blatt::Clips, "film", "Clips"), (Blatt::Screenshots, "bild", "Screenshots"), (Blatt::Einstellungen, "einstellungen7", "Einstellungen")];
+pub const BLAETTER: [(Blatt, &str); 3] = [(Blatt::Clips, "Clips"), (Blatt::Screenshots, "Screenshots"), (Blatt::Einstellungen, "Einstellungen")];
 
 /// Wuensche an das Fenster
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -141,6 +142,8 @@ pub struct App {
     pub ziehen: Vec<Rect>,
     /// Schon auf den Bildpunkt genau verkleinert; bei anderer Groesse neu
     symbol: Option<((bool, [usize; 2]), egui::TextureHandle)>,
+    /// Wo in der Kopfzeile Schrift steht: Name und Meldung
+    kopfschrift: [Rect; 2],
     logo: Option<(usize, egui::TextureHandle)>,
     /// Einfuehrung: offen seit, auf welchem Blatt
     einfuehrung: Option<(f64, usize)>,
@@ -177,7 +180,7 @@ impl App {
         let (eigene, eigene_fest) = eigene::laden(&orte.daten);
         let eigener = design::eigener_look(&eigene, &orte);
         // Bilder ohne Fenster lesen nur
-        let abgleich = Abgleich::starten(orte.gemeinsam.clone(), (!stumm).then(|| design::felder(&eigener)));
+        let abgleich = Abgleich::starten(orte.gemeinsam.clone(), (!stumm).then(|| design::grundstock(&eigener)));
         let geladen = Einstellungen::laden(&orte.daten);
         let (e_fest, e) = (geladen.is_err(), geladen.unwrap_or_default());
         let w = wecken.clone();
@@ -226,6 +229,7 @@ impl App {
             wuensche: Vec::new(),
             ziehen: Vec::new(),
             symbol: None,
+            kopfschrift: [Rect::ZERO; 2],
             logo: None,
             einfuehrung: None,
             lizenzen: None,
@@ -258,7 +262,7 @@ impl App {
         }
         a
     }
-    /// Hierueber sagt ein anderer Faden etwas in der Fusszeile
+    /// Hierueber sagt ein anderer Faden etwas in der Kopfzeile
     pub fn sagen(&self) -> Sender<String> {
         self.post.0.clone()
     }
@@ -390,7 +394,8 @@ impl App {
         let (l, f) = crate::aussehen::plasma_anteil(&a.hintergrund);
         self.anteil = (self.bew.feder(Id::unique("pl-licht"), l, 1.6, 1.0).max(0.0), self.bew.feder(Id::unique("pl-faden"), f, 1.6, 1.0).max(0.0));
         self.hell = self.bew.feder(Id::unique("hell"), if a.hell { 1.0 } else { 0.0 }, 1.1, 1.0).clamp(0.0, 1.0);
-        crate::palette::setzen(self.hell, a.farbton);
+        crate::palette::setzen(self.hell, a.farbton, self.polar());
+        self.z.liegt = self.polar_werte(0.0).and_then(|p| p.zeit).map(|z| z.0);
     }
     /// Woher das Licht auf die Knoepfe faellt, und wie sehr ihre Kanten glaenzen
     pub fn relief(&self) -> [f32; 4] {
@@ -400,7 +405,7 @@ impl App {
     /// Einschalten der Roehre (0..1), Lage des Lichtbands, Tiefe des Reliefs, Truebung der Scheiben
     pub fn roehre(&self) -> [f32; 4] {
         let t = if self.still() { 9.0 } else { self.zeit - self.beginn.unwrap_or(self.zeit) };
-        [anteil(t, 0.35, 0.75), if self.still() { 0.0 } else { (self.zeit / 7.0).fract() as f32 }, 0.25 + 0.015 * self.sicht.relief, (Glas::default().truebung * self.sicht.unschaerfe / 50.0).min(4.6)]
+        [anteil(t, 0.35, 0.75), if self.ruht() { 0.0 } else { (self.zeit / 7.0).fract() as f32 }, 0.25 + 0.015 * self.sicht.relief, (Glas::default().truebung * self.sicht.unschaerfe / 50.0).min(4.6)]
     }
     /// Staerke und Tempo des Hintergrunds
     pub fn hg_werte(&self) -> (f32, f32) {
@@ -411,6 +416,36 @@ impl App {
     pub fn still(&self) -> bool {
         self.sicht.still()
     }
+    pub fn polar(&self) -> bool {
+        self.sicht.stil == POLAR
+    }
+    /// Bewegt sich nichts von selbst? Was in „Polarlicht“ faellt, zeichnet `Grafik::nur_zeit`
+    pub fn ruht(&self) -> bool {
+        self.still() || self.polar()
+    }
+    /// Fuer „Polarlicht“: was zur Jahreszeit gehoert, `zeit` ist seine Uhr
+    pub fn polar_werte(&self, zeit: f32) -> Option<crate::gpu::Polar> {
+        use crate::gpu::Jahreszeit::*;
+        let monat = chrono::Datelike::month(&chrono::Local::now()) as usize;
+        let art = match self.sicht.jahreszeit.as_str() {
+            "aus" => None,
+            "winter" => Some(Winter),
+            "fruehling" => Some(Fruehling),
+            "sommer" => Some(Sommer),
+            "herbst" => Some(Herbst),
+            _ => Some([Winter, Fruehling, Sommer, Herbst][monat % 12 / 3]),
+        };
+        let schrift = self.kopfschrift.map(|r| [r.center().x, r.center().y, r.width() * 0.5, r.height() * 0.5]);
+        self.polar().then(|| crate::gpu::Polar { zeit: art.map(|a| (a, zeit)), hinter: 0.12, schrift })
+    }
+    /// Ist gerade ein Spiel vorne? Der stille Teil sucht nur fuer den Clip-Speicher, deshalb hier selbst nachsehen
+    pub fn spiel_vorne(&self) -> bool {
+        crate::spiel::vorne(&self.e.spiele, &self.e.keine_spiele).is_some()
+    }
+    /// Wie schnell es faellt, 1 ist normal. 0 von Haus aus, ohne Bewegung und solange ein Spiel laeuft
+    pub fn fall_tempo(&self) -> f32 {
+        if self.eigene.bewegt && self.polar() && !self.still() && self.drueben.stand.spiel.is_empty() { self.sicht.hg_tempo / 50.0 } else { 0.0 }
+    }
 
     // ---------- Ein Bild ----------
     pub fn massstab(&self, breite: f32, hoehe: f32) -> f32 {
@@ -420,6 +455,8 @@ impl App {
     pub fn rahmen(&mut self, ui: &egui::Ui, zeit: f64) {
         self.bew.beginne(zeit);
         self.zeit = zeit;
+        // Damit loescht egui in jedem Textfeld Zeichen, Wort oder den Rest der Zeile. Unter Windows erwartet das niemand.
+        ui.input_mut(|i| i.events.retain(|e| !matches!(e, egui::Event::Key { key: egui::Key::H | egui::Key::K | egui::Key::U | egui::Key::W, modifiers, .. } if modifiers.ctrl)));
         let beginn = *self.beginn.get_or_insert(zeit);
         self.schrieb = std::mem::take(&mut self.schreibt);
         while let Ok(t) = self.post.1.try_recv() {
@@ -437,7 +474,6 @@ impl App {
         self.zeigerlicht(ui);
         self.deckel = self.bew.feder_von(Id::unique("deckel"), 0.0, 0.08, 0.9, 1.0).max(0.0);
         self.kopf(ui, r);
-        self.fuss(r);
         // Waehrend jemand neue Tasten aufnimmt, gehoert F11 dorthin
         if ui.input(|i| i.key_pressed(egui::Key::F11)) && !self.nimmt_tasten() {
             self.wuensche.push(Wunsch::Voll);
@@ -447,9 +483,10 @@ impl App {
         }
 
         let t0 = if self.still() { 9.0 } else { zeit - beginn };
-        let feld = Rect::from_min_max(pos2(r.left() + SPALT, r.top() + KOPF_H + 4.0), pos2(r.right() - SPALT, r.bottom() - FUSS_H));
+        let feld = Rect::from_min_max(pos2(r.left() + SPALT, r.top() + KOPF_H), pos2(r.right() - SPALT, r.bottom() - SPALT));
         if self.einfuehrung.is_some() || self.lizenzen.is_some() {
             if self.einfuehrung.is_some() { self.einfuehrung_zeigen(ui, feld, t0) } else { self.lizenzen_zeigen(ui, feld) }
+            self.z.auflegen();
             self.sichern_pflegen();
             self.schnell_an = self.bew.unruhig || t0 < 2.5;
             return;
@@ -458,15 +495,17 @@ impl App {
         let m = self.z.mit(auf, vec2(-14.0 * (1.0 - auf), 0.0));
         self.leiste(ui, feld.with_max_x(feld.left() + LEISTE_B));
         self.z.zurueck(m);
-        let rechts = feld.with_min_x(feld.right() - EINZELN_B);
+        let rechts = feld.with_min_x(feld.right() - if self.schnitt.is_some() { SCHNITT_B } else { EINZELN_B });
         let mitte = Rect::from_min_max(pos2(feld.left() + LEISTE_B + SPALT, feld.top()), pos2(rechts.left() - SPALT, feld.bottom()));
         for (i, q) in [mitte, rechts].into_iter().enumerate() {
             // Die Tafeln kommen nacheinander aus der Tiefe
             let t = anteil(t0, 0.10 + 0.07 * i as f64, 0.55);
             let m = self.z.mit(sanft(t * 1.6), vec2(0.0, 26.0 * (1.0 - flugkurve(t))));
+            self.z.kachel = i as u32;
             self.z.glas(q, TAFEL_RADIUS, &Glas::default());
             self.z.zurueck(m);
         }
+        self.z.auflegen();
         self.spieler_pflegen();
         match self.blatt {
             _ if self.schnitt.is_some() => {
@@ -490,6 +529,10 @@ impl App {
     }
 
     fn zeigerlicht(&mut self, ui: &egui::Ui) {
+        if self.sicht.zeigerlicht < 0.5 {
+            self.licht_an = 0.0;
+            return;
+        }
         let p = ui.input(|i| i.pointer.latest_pos()).or(self.zeiger_oben);
         if let Some(p) = p {
             if self.licht_an < 0.02 {
@@ -509,7 +552,7 @@ impl App {
         let k = Rect::from_min_size(r.min, vec2(r.width(), KOPF_H));
         // Kein eigener Balken: Name und Knoepfe liegen frei auf dem Hintergrund, nur ein Hauch Schatten haelt sie lesbar
         self.z.flaeche(k, 0.0, balken(0.42), balken(0.0));
-        let y = k.center().y + 1.0;
+        let y = k.center().y;
         let ppp = self.z.ppp;
         let ctx = self.z.ctx.clone();
         // Schriftzug: das X in Lunox ist das Logo, der Zusatz steht in der Farbe des Looks
@@ -520,14 +563,15 @@ impl App {
             self.symbol = Some(((hell, g), scharf(&ctx, "symbol", roh, g)));
         }
         if let (Some((vorn, zusatz)), Some(bild)) = (crate::name::NAME.split_once('x'), self.symbol.as_ref().map(|s| s.1.id())) {
-            let a = self.z.links(r.left() + 16.0, y, vorn, stil(16.0, 700.0, t1())).right();
+            let a = self.z.links(r.left() + 26.0, y, vorn, stil(16.0, 700.0, t1())).right();
             let q = punktgenau(pos2(a + 8.0, y + 0.5), g, ppp);
             self.z.bild(bild, q, 0.0, 1.0);
-            self.z.links(q.right() + 5.0, y, zusatz.trim(), stil(16.0, 420.0, glut()));
+            let ende = self.z.links(q.right() + 5.0, y, zusatz.trim(), stil(16.0, 420.0, wichtig()));
+            self.kopfschrift[0] = ende.with_min_x(r.left() + 26.0);
         }
         let mut x = r.right();
         for (w, id) in [(Wunsch::Zu, "zu"), (Wunsch::Gross, "gross"), (Wunsch::Klein, "klein")] {
-            let q = Rect::from_min_max(pos2(x - KNOPF_B, r.top()), pos2(x, k.bottom() - 2.0));
+            let q = Rect::from_min_max(pos2(x - KNOPF_B, r.top()), pos2(x, k.bottom() - 6.0));
             x -= KNOPF_B;
             let t = self.taste(ui, Id::unique(("fenster", id)), q);
             if t.an > 0.0 {
@@ -553,6 +597,19 @@ impl App {
             }
         }
         self.ziehen.push(Rect::from_min_max(r.min, pos2(x, k.bottom())));
+        // In der Mitte: was es zu sagen gibt, sonst was eingestellt ist
+        if self.hinweis.as_ref().is_some_and(|h| h.1 < self.zeit) {
+            self.hinweis = None;
+        }
+        let e = &self.e;
+        let (satz, st, an) = match &self.hinweis {
+            Some((h, _)) => (h.clone(), stil(13.0, 520.0, t1()), funke()),
+            None if e.vorrat => (format!("{} Sekunden Vorrat, {} Bilder pro Sekunde", e.sekunden, e.fps), stil(12.5, 440.0, t3()), gut()),
+            None => ("Clip-Speicher aus".into(), stil(12.5, 440.0, t3()), fein(0.4)),
+        };
+        let l = r.left() + 2.0 * SPALT + LEISTE_B + 14.0;
+        self.z.led(pos2(l + 3.0, y), 3.2, an, 0.8);
+        self.kopfschrift[1] = self.z.text_in(pos2(l + 16.0, y), Align2::LEFT_CENTER, &satz, st, x - l - 30.0, 1).with_min_x(l);
     }
 
     // ---------- Leiste ----------
@@ -566,66 +623,71 @@ impl App {
             self.regal.gross = false;
         }
     }
+    /// Kacheln: oben das Menue und was gerade laeuft, darunter der belegte Platz
     fn leiste(&mut self, ui: &egui::Ui, r: Rect) {
-        const SEITE: f32 = 38.0;
-        self.z.glas(r, TAFEL_RADIUS, &Glas::default());
-        let oben = r.top() + 9.0;
-        // Die Markierung gleitet zur offenen Seite
-        let n = BLAETTER.iter().position(|b| b.0 == self.blatt).unwrap_or(0);
-        let y = self.bew.feder(Id::unique("seite"), oben + (n as f32 + 0.5) * SEITE, 3.0, 0.82);
-        self.z.gewaehlt(Rect::from_min_max(pos2(r.left() + 8.0, y - 17.5), pos2(r.right() - 8.0, y + 17.5)), 13.0, 0.0, 0.0);
-        for (i, (b, symbol, name)) in BLAETTER.into_iter().enumerate() {
-            let q = Rect::from_min_size(pos2(r.left() + 8.0, oben + i as f32 * SEITE), vec2(r.width() - 16.0, SEITE));
+        const ZEILE: f32 = 41.0;
+        const INNEN: f32 = 10.0;
+        let mut feld = r;
+        let bytes: u64 = self.clips.iter().chain(self.screenshots.iter()).map(|d| d.bytes).sum();
+        if bytes > 0 {
+            let q = r.with_min_y(r.bottom() - 52.0);
+            feld.max.y = q.top() - SPALT;
+            let t = self.taste(ui, Id::unique("ablage"), q);
+            self.z.kachel = 8;
+            self.z.glas(q, TAFEL_RADIUS, &Glas { an: 0.4 * t.an, ..Default::default() });
+            self.z.links(q.left() + INNEN + 14.0, q.center().y, "Belegt", stil(13.0, 440.0, t3()));
+            self.z.rechts(q.right() - INNEN - 14.0, q.center().y, &sammlung::groesse(bytes), stil(13.0, 560.0, t1()));
+            if t.klick && !self.stumm {
+                griff::oeffnen(&self.e.ablage());
+            }
+        }
+        self.z.kachel = 9;
+        self.z.glas(feld, TAFEL_RADIUS, &Glas::default());
+        for (i, (b, name)) in BLAETTER.into_iter().enumerate() {
+            let q = Rect::from_min_size(pos2(r.left() + INNEN, r.top() + INNEN + i as f32 * ZEILE), vec2(r.width() - 2.0 * INNEN, ZEILE));
             let t = self.taste(ui, Id::unique(("seite", i)), q);
             let k = self.bew.weich(Id::unique(("seite-wahl", i)), self.blatt == b, 0.18);
-            self.z.symbol(symbol, pos2(q.left() + 22.0, q.center().y), 18.0, misch(misch(t2(), t1(), t.an), glut(), k));
-            self.z.links(q.left() + 44.0, q.center().y, name, stil(14.5, 500.0 + 110.0 * k, misch(misch(t2(), t1(), t.an), t1(), k)));
+            // Auch eine geschlossene Zeile drueckt sich ein
+            if k.max(t.druck) > 0.01 {
+                let m = self.z.mit(k.max(t.druck), Vec2::ZERO);
+                self.z.pille(q, 13.0, k, t.an, t.druck);
+                self.z.zurueck(m);
+            }
+            self.z.links(q.left() + 14.0, q.center().y, name, stil(15.0, 500.0 + 150.0 * k, misch(misch(t2(), t1(), t.an), auf_glut(), k)));
             let zahl = match b {
                 Blatt::Clips => self.clips.len(),
                 Blatt::Screenshots => self.screenshots.len(),
                 Blatt::Einstellungen => 0,
             };
-            if b == Blatt::Einstellungen && self.arbeit.neu.is_some() {
-                self.z.led(pos2(q.right() - 18.0, q.center().y), 3.4, glut(), 1.0);
+            if b == Blatt::Einstellungen && (self.arbeit.neu.is_some() || self.eigene.nachsehen && self.im_netz().is_some()) {
+                self.z.led(pos2(q.right() - 18.0, q.center().y), 3.4, misch(funke(), auf_glut(), k), 1.0);
             } else if zahl > 0 {
-                self.z.rechts(q.right() - 14.0, q.center().y, &zahl.to_string(), stil(12.5, 520.0, t3()));
+                self.z.rechts(q.right() - 14.0, q.center().y, &zahl.to_string(), stil(12.5, 520.0, misch(t3(), auf_glut(), k)));
             }
             if t.klick {
                 self.schnitt_verlassen();
                 self.blatt_wechseln(b);
             }
         }
-        let y = oben + BLAETTER.len() as f32 * SEITE + 9.0;
-        self.z.linie(pos2(r.left() + 14.0, y), pos2(r.right() - 14.0, y), 1.0, fein(0.08));
-        self.gerade(ui, Rect::from_min_max(pos2(r.left() + 14.0, y), pos2(r.right() - 14.0, r.bottom())));
-        // Ganz unten: wie viel Platz das alles braucht
-        let bytes: u64 = self.clips.iter().chain(self.screenshots.iter()).map(|d| d.bytes).sum();
-        if bytes > 0 {
-            let q = Rect::from_min_max(pos2(r.left() + 8.0, r.bottom() - 46.0), pos2(r.right() - 8.0, r.bottom() - 8.0));
-            let t = self.taste(ui, Id::unique("ablage"), q);
-            self.z.flaeche(q, 11.0, fein(0.07 * t.an), fein(0.04 * t.an));
-            self.z.symbol("ordner", pos2(q.left() + 20.0, q.center().y), 17.0, misch(t3(), t1(), t.an));
-            self.z.links(q.left() + 40.0, q.center().y, &format!("{} belegt", sammlung::groesse(bytes)), stil(13.0, 480.0, misch(t3(), t1(), t.an)));
-            if t.klick && !self.stumm {
-                griff::oeffnen(&self.e.ablage());
-            }
-        }
+        let y = r.top() + INNEN + BLAETTER.len() as f32 * ZEILE + 14.0;
+        self.z.linie(pos2(r.left() + INNEN, y), pos2(r.right() - INNEN, y), 1.0, fein(0.10));
+        self.gerade(ui, Rect::from_min_max(pos2(r.left() + INNEN, y + 4.0), pos2(r.right() - INNEN, feld.bottom())));
     }
     /// Was gerade passiert, und die Knoepfe dazu
     fn gerade(&mut self, ui: &egui::Ui, r: Rect) {
         let d = &self.drueben;
         let (da, auf, spiel, seit, belegt) = (d.da, d.stand.nimmt_auf, d.stand.spiel.clone(), d.seit, !d.stand.belegt.is_empty());
         let (kopf, satz) = match (da, auf, spiel.is_empty()) {
-            (false, ..) => ("Läuft nicht".to_string(), "Tasten und Clips sind aus".to_string()),
+            (false, ..) => ("Läuft nicht".to_string(), "Tasten und Clips aus".to_string()),
             (_, true, _) => (format!("Nimmt auf, {}", sammlung::dauer(seit.map_or(0.0, |s| self.zeit - s))), if spiel.is_empty() { "ganzer Bildschirm".into() } else { spiel.clone() }),
-            (_, _, false) => (spiel.clone(), format!("Letzte {} Sekunden bereit", self.e.sekunden)),
+            (_, _, false) => (spiel.clone(), format!("{} Sekunden bereit", self.e.sekunden)),
             _ if !self.e.vorrat => ("Bereit".into(), "Clip-Speicher ist aus".into()),
             _ => ("Bereit".into(), "Wartet auf ein Spiel".into()),
         };
         let y = r.top() + 24.0;
         let an = auf || !spiel.is_empty();
-        let puls = if auf && !self.still() { (self.zeit * 4.0).sin() as f32 * 0.3 + 0.7 } else { 1.0 };
-        self.z.led(pos2(r.left() + 8.0, y), 4.0, if auf { glut() } else { gut() }, if da { if an { puls } else { 0.35 } } else { 0.0 });
+        let puls = if auf && !self.ruht() { (self.zeit * 4.0).sin() as f32 * 0.3 + 0.7 } else { 1.0 };
+        self.z.led(pos2(r.left() + 8.0, y), 4.0, if auf { funke() } else { gut() }, if da { if an { puls } else { 0.35 } } else { 0.0 });
         self.z.text_in(pos2(r.left() + 24.0, y), Align2::LEFT_CENTER, &kopf, stil(14.0, 600.0, t1()), r.width() - 26.0, 1);
         self.z.text_in(pos2(r.left() + 24.0, y + 20.0), Align2::LEFT_CENTER, &satz, stil(12.5, 440.0, t3()), r.width() - 26.0, 1);
         let mut q = Rect::from_min_size(pos2(r.left(), y + 42.0), vec2(r.width(), 38.0));
@@ -648,7 +710,7 @@ impl App {
             }
             self.z.zurueck(m);
             if !taste.is_empty() {
-                let f = if self.drueben.stand.belegt.contains(taste) { glut() } else { t3() };
+                let f = if self.drueben.stand.belegt.contains(taste) { wichtig() } else { t3() };
                 self.z.mittig(q.center().x, q.bottom() + 12.0, taste, stil(12.0, 460.0, f));
             }
             q = q.translate(vec2(0.0, 66.0));
@@ -660,24 +722,7 @@ impl App {
             if f == crate::aufnahme::chip::BELEGT {
                 f += " Beende dort Clips oder Übertragung, dann geht es von selbst weiter.";
             }
-            self.z.text_in(pos2(r.left() + 4.0, q.top() - 2.0), Align2::LEFT_TOP, &f, stil(12.0, 440.0, t2()), r.width() - 8.0, 6);
-        }
-    }
-
-    // ---------- Fuss ----------
-    fn fuss(&mut self, r: Rect) {
-        let f = Rect::from_min_max(pos2(r.left(), r.bottom() - FUSS_H), r.max);
-        self.z.flaeche(f, 0.0, balken(0.0), balken(0.55));
-        let y = f.center().y;
-        let e = &self.e;
-        let was = if e.vorrat { format!("{} Sekunden Vorrat, {} Bilder pro Sekunde", e.sekunden, e.fps) } else { "Clip-Speicher aus".into() };
-        self.z.links(f.left() + 20.0, y, &was, stil(12.5, 440.0, t3()));
-        if self.hinweis.as_ref().is_some_and(|h| h.1 < self.zeit) {
-            self.hinweis = None;
-        }
-        match self.hinweis.clone() {
-            Some((h, _)) => _ = self.z.text_in(pos2(f.right() - 16.0, y), Align2::RIGHT_CENTER, &h, stil(12.5, 460.0, t1()), f.width() * 0.7, 1),
-            None => _ = self.z.rechts(f.right() - 16.0, y, &format!("Lunox Capture, Stand {}", exe::wann(crate::daten::fassung::eigene())), stil(12.5, 440.0, t3())),
+            self.z.text_in(pos2(r.left() + 4.0, q.top() - 2.0), Align2::LEFT_TOP, &f, stil(12.0, 440.0, t2()), r.width() - 8.0, 9);
         }
     }
 }

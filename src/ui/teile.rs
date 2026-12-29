@@ -2,6 +2,11 @@
 
 use super::*;
 
+/// Zwischenueberschrift: in „Polarlicht“ in der Zweitfarbe
+pub(super) fn zwischen() -> Farbe {
+    if crate::palette::polar() { kopf() } else { t2() }
+}
+
 /// Zustand eines Bedienteils: Zeiger darueber, gedrueckt, geklickt
 #[derive(Clone, Copy, Default)]
 pub struct Taste {
@@ -65,7 +70,8 @@ impl App {
         let luft = if text.is_empty() { sg } else if symbol.is_some() { sg + g * 0.62 } else { 0.0 };
         let x = q.center().x - (tb + luft) * 0.5;
         if let Some(n) = symbol {
-            self.z.symbol(n, pos2(x + sg * 0.5, q.center().y), sg, farbe);
+            let f = if glut || text.is_empty() || !crate::palette::polar() { farbe } else { kopf() };
+            self.z.symbol(n, pos2(x + sg * 0.5, q.center().y), sg, f);
         }
         self.z.links(x + luft, q.center().y, text, st);
         t.klick
@@ -101,7 +107,7 @@ impl App {
     /// Auf einen Schlag stuende sie im Relief kurz dunkel auf dunkel.
     pub(super) fn auf_griff(&self, q: Rect, griff: Rect, an: f32) -> Farbe {
         let bedeckt = ((griff.right().min(q.right()) - griff.left().max(q.left())) / q.width().max(1.0)).clamp(0.0, 1.0);
-        misch(misch(t3(), t1(), an), misch(t1(), auf_kappe(), self.z.kraft.relief), sanft(bedeckt))
+        misch(misch(t3(), t1(), an), misch(t1(), auf_kappe(), if crate::palette::polar() { 1.0 } else { self.z.kraft.relief }), sanft(bedeckt))
     }
     /// Kasten in einer Tafel. Unter dem Zeiger heller, gewaehlt mit leuchtendem Rand
     pub(super) fn kasten(&mut self, r: Rect, an: f32, wahl: f32) {
@@ -109,7 +115,7 @@ impl App {
             self.z.leuchte(r.expand(1.5), 15.5, mit(glut2(), wahl), 1.0 + 0.4 * wahl, 12.0, 0.45 * wahl);
         }
         // Der Rand leuchtet nur aussen: Darunter liegt wieder der Stoff der Tafel
-        let grund = misch(rgba(0x141216, 0.90), rgba(0xf3eeeb, 0.92), hell());
+        let grund = if crate::palette::polar() { misch(rgba(0x0b2a33, 0.90), rgba(0xe9f3f6, 0.92), hell()) } else { misch(rgba(0x141216, 0.90), rgba(0xf3eeeb, 0.92), hell()) };
         if wahl > 0.01 {
             self.z.flaeche(r, 14.0, mit(grund, wahl), mit(grund, wahl));
         }
@@ -152,7 +158,7 @@ impl App {
         }
         x
     }
-    /// Kurzer Satz rechts in der Fusszeile
+    /// Kurzer Satz oben in der Kopfzeile
     pub(super) fn hinweisen(&mut self, text: &str) {
         self.hinweis = Some((text.into(), self.zeit + if text.len() > 60 { 20.0 } else { 10.0 }));
     }
@@ -164,7 +170,7 @@ impl App {
         let k = sanft(anteil(t0, 0.25, 0.3)) * sanft(anteil((self.zeit - self.filter_seit) * self.bew.tempo as f64, 0.0, 0.2));
         let m = self.z.mit(k, vec2(0.0, 10.0 * (1.0 - k)));
         let y = r.top() + 32.0;
-        let x = self.z.links(r.left() + 20.0, y, titel, stil(21.0, 660.0, t1())).right() + 18.0;
+        let x = self.z.links(r.left() + 20.0, y, titel, stil(21.0, 660.0, kopf())).right() + 18.0;
         self.z.text_in(pos2(x, y + 1.0), Align2::LEFT_CENTER, satz, stil(13.0, 440.0, t3()), r.right() - rechts - 20.0 - x, 1);
         self.z.linie(pos2(r.left() + 14.0, r.top() + 62.0), pos2(r.right() - 14.0, r.top() + 62.0), 1.0, fein(0.08));
         self.z.zurueck(m);
@@ -255,7 +261,7 @@ impl App {
     pub(super) fn tastenbild(&mut self, x: f32, y: f32, kuerzel: &str) -> f32 {
         let mut x = x;
         for t in kuerzel.split('+').filter(|t| !t.is_empty()) {
-            let s = stil(13.5, 620.0, misch(t1(), auf_kappe(), self.z.kraft.relief));
+            let s = stil(13.5, 620.0, misch(t1(), auf_kappe(), if crate::palette::polar() { 1.0 } else { self.z.kraft.relief }));
             let b = (self.z.messen(t, s).x + 22.0).max(34.0);
             let q = Rect::from_min_size(pos2(x, y - 16.0), vec2(b, 32.0));
             self.z.kappe(q, 9.0, 0.0, 0.0);

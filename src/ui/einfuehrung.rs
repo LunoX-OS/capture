@@ -26,7 +26,7 @@ impl App {
         self.logo_malen(Rect::from_min_size(f.min, Vec2::splat(56.0)));
         let titel = ["Willkommen bei Lunox Capture", "So soll es aussehen", "Gut zu wissen"][blaetter[n]];
         let satz = ["Clips, Aufnahmen und Screenshots, von denen dein Spiel kaum etwas merkt.", "Alles wirkt sofort und lässt sich jederzeit ändern.", "Danach kann es losgehen."][blaetter[n]];
-        self.z.links(f.left() + 76.0, f.top() + 17.0, titel, stil(24.0, 660.0, t1()));
+        self.z.links(f.left() + 76.0, f.top() + 17.0, titel, stil(24.0, 660.0, kopf()));
         self.z.links(f.left() + 76.0, f.top() + 43.0, satz, stil(14.0, 440.0, t3()));
         let mut zu = self.rund(ui, Id::unique("ef-zu"), pos2(r.right() - 34.0, r.top() + 34.0), 36.0, "x", false);
         let q = Rect::from_min_max(pos2(f.left(), f.top() + 84.0), pos2(f.right(), f.bottom() - 64.0));
@@ -46,7 +46,7 @@ impl App {
         // Unten: wo man ist, zurueck und weiter
         let y = f.bottom() - 22.0;
         for i in 0..blaetter.len() {
-            self.z.led(pos2(f.left() + 8.0 + i as f32 * 20.0, y), 3.6, glut(), if i == n { 1.0 } else { 0.0 });
+            self.z.led(pos2(f.left() + 8.0 + i as f32 * 20.0, y), 3.6, funke(), if i == n { 1.0 } else { 0.0 });
         }
         let letztes = n + 1 == blaetter.len();
         let taste = |k| ui.input(|i| i.key_pressed(k));

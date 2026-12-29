@@ -20,7 +20,7 @@ impl App {
         let m = self.z.mit(auf, vec2(0.0, 18.0 * (1.0 - auf)));
         self.z.glas(r, TAFEL_RADIUS, &Glas::default());
         let f = Rect::from_center_size(r.center(), vec2(900.0_f32.min(r.width() - 100.0), r.height() - 48.0));
-        self.z.links(f.left(), f.top() + 14.0, "Lizenzen", stil(24.0, 660.0, t1()));
+        self.z.links(f.left(), f.top() + 14.0, "Lizenzen", stil(24.0, 660.0, kopf()));
         self.z.links(f.left(), f.top() + 42.0, "Lunox Capture: GPL-3.0, Lutrix09. Dazu freie Software und Schriften anderer, danke dafür. Alle Texte stehen hier.", stil(14.0, 440.0, t3()));
         let zu = self.rund(ui, Id::unique("lz-zu"), pos2(r.right() - 34.0, r.top() + 34.0), 36.0, "x", false);
         let q = f.with_min_y(f.top() + 68.0);

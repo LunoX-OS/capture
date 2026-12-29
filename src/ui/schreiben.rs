@@ -73,7 +73,8 @@ impl App {
         u.set_clip_rect(sicht.expand2(vec2(2.0, 3.0)));
         let v = u.visuals_mut();
         v.selection.bg_fill = c32(mit(glut2(), 0.38));
-        v.selection.stroke = egui::Stroke::NONE;
+        // Diese Farbe bekommt auch die gewaehlte Schrift
+        v.selection.stroke = egui::Stroke::new(1.0, c32(t1()));
         v.text_cursor.stroke = egui::Stroke::new(2.0, c32(glut2()));
         let mut setzer = |u: &egui::Ui, t: &dyn egui::TextBuffer, _: f32| u.ctx().fonts_mut(|f| f.layout_job(satz(t.as_str(), breite)));
         let ab = ctx.graphics_mut(|g| g.entry(ui.layer_id()).next_idx().0);

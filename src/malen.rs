@@ -31,7 +31,7 @@ pub fn c32(f: Farbe) -> Color32 {
     Color32::from_rgba_premultiplied(b(f[0] * a), b(f[1] * a), b(f[2] * a), b(a))
 }
 
-pub use crate::palette::{auf_glut, auf_kappe, balken, fein, glut, glut2, gut, hell, t1, t2, t3, tief, warm};
+pub use crate::palette::{auf_glut, auf_kappe, balken, fein, funke, glut, glut2, gut, hell, kopf, t1, t2, t3, tief, warm, wichtig};
 
 #[derive(Clone, Copy, PartialEq)]
 pub enum Art {
@@ -97,9 +97,14 @@ impl Default for Kraft {
     }
 }
 
+/// Form fuer Schnee, Laub und Blueten auf einer Kachel
+const LIEGT: u32 = 13;
+
 pub struct Zeichner {
     pub ctx: egui::Context,
     pub formen: [Vec<Form>; 3],
+    /// Was auf den Kacheln liegt, wartet hier, bis alle Kacheln stehen: Sonst faellt der Schatten der naechsten darauf
+    schnee: Vec<Form>,
     /// 0 Seite, 1 Griffe, 2 Schirmbild (nur Schrift), 3 Suche und Menues
     pub striche: [Vec<ClippedShape>; 4],
     pub symbole: Symbole,
@@ -114,6 +119,10 @@ pub struct Zeichner {
     pub flach: bool,
     /// Toenung der zuletzt gemalten Scheibe: Tasten im Relief sind aus demselben Stoff
     stoff: Farbe,
+    /// Was in „Polarlicht“ auf den Kacheln liegt, und die wievielte Kachel dieses Bildes gerade dran ist
+    pub liegt: Option<crate::gpu::Jahreszeit>,
+    /// Nummer der Kachel, daraus wird gewuerfelt, was auf ihr liegt. Feste Kacheln setzen sie, damit nichts umspringt.
+    pub kachel: u32,
 }
 
 impl Zeichner {
@@ -121,6 +130,7 @@ impl Zeichner {
         Self {
             ctx,
             formen: Default::default(),
+            schnee: Vec::new(),
             striche: Default::default(),
             symbole: Symbole::default(),
             lage: 0,
@@ -131,16 +141,20 @@ impl Zeichner {
             kraft: Kraft::default(),
             flach: false,
             stoff: Glas::default().toenung,
+            liegt: None,
+            kachel: 0,
         }
     }
     pub fn leeren(&mut self, ppp: f32) {
         self.formen.iter_mut().for_each(Vec::clear);
+        self.schnee.clear();
         self.striche.iter_mut().for_each(Vec::clear);
         self.lage = 0;
         self.deckung = 1.0;
         self.versatz = Vec2::ZERO;
         self.clip = Rect::EVERYTHING;
         self.ppp = ppp;
+        self.kachel = 0;
         self.stoff = self.getoent(Glas::default().toenung);
     }
     /// Ab hier durchscheinend und verschoben; `zurueck` stellt den alten Zustand wieder her.
@@ -159,6 +173,10 @@ impl Zeichner {
         let m = self.merk();
         self.lage = n;
         m
+    }
+    /// Alle Kacheln stehen: jetzt der Schnee darauf
+    pub fn auflegen(&mut self) {
+        self.formen[0].append(&mut self.schnee);
     }
     fn merk(&self) -> Merk {
         Merk { deckung: self.deckung, versatz: self.versatz, clip: self.clip, lage: self.lage }
@@ -179,7 +197,8 @@ impl Zeichner {
         p[3] *= self.deckung;
         let (m, h) = (r.center(), r.size() * 0.5);
         let k = self.clip;
-        self.formen[self.lage.min(2)].push(Form {
+        let wohin = if art == LIEGT { &mut self.schnee } else { &mut self.formen[self.lage.min(2)] };
+        wohin.push(Form {
             mitte: [m.x, m.y, h.x, h.y],
             art: [radius.min(h.x).min(h.y), art as f32, self.kraft.relief, rand],
             a,
@@ -216,7 +235,56 @@ impl Zeichner {
         let ton = self.getoent(g.toenung);
         self.stoff = ton;
         let schatten = (g.schatten * k.schatten).min(1.0);
-        self.form(r, radius * k.ecken, 1, if schatten > 0.0 { 40.0 } else { 2.0 }, ton, [g.rand, g.brechung * k.brechung, (g.truebung * k.truebung).min(4.6), g.an], [0.0; 4], [schatten, 0.0, 0.0, 1.0]);
+        // Nur in „Polarlicht“: Was ueber anderem liegt, darf es nicht durchscheinen lassen
+        let dicht = self.lage != 0 || g.toenung != Glas::default().toenung;
+        let radius = if crate::palette::polar() { radius.min(18.0) } else { radius };
+        self.form(r, radius * k.ecken, 1, if schatten > 0.0 { 40.0 } else { 2.0 }, ton, [g.rand, g.brechung * k.brechung, (g.truebung * k.truebung).min(4.6), g.an], [dicht as u8 as f32, 0.0, 0.0, 0.0], [schatten, 0.0, 0.0, 1.0]);
+        if !dicht {
+            self.belegen(r, radius * k.ecken);
+        }
+    }
+    /// Legt auf die obere Kante einer Kachel, was zur Jahreszeit gehoert. Fest gewuerfelt: Es liegt in jedem Bild gleich
+    pub fn belegen(&mut self, r: Rect, radius: f32) {
+        use crate::gpu::Jahreszeit::*;
+        self.kachel += 1;
+        let Some(j) = self.liegt.filter(|_| !self.flach && r.width() > 100.0 && r.height() > 40.0) else { return };
+        let mut w = self.kachel.wrapping_mul(2_654_435_769);
+        let mut z = || {
+            w = w.wrapping_mul(747_796_405).wrapping_add(2_891_336_453);
+            ((w >> 15 ^ w).wrapping_mul(277_803_737) >> 8) as f32 / 16_777_216.0
+        };
+        let form = |m: Pos2, h: Vec2| Rect::from_center_size(m, h * 2.0);
+        match j {
+            Winter => {
+                let n = if r.width() > 900.0 { 3 } else if r.width() > 500.0 { 2 } else { 1 };
+                let st = r.width() / n as f32;
+                for i in 0..n {
+                    let l = radius * 0.7 + i as f32 * st + z() * st * 0.3;
+                    let b = (st * (0.3 + z() * 0.34)).min(r.width() - radius * 0.7 - l);
+                    let a = [1.0, 0.0, 3.8 + z() * 3.2, z() * 6.0];
+                    if b >= 40.0 {
+                        self.form(form(pos2(r.left() + l + b * 0.5, r.top() - 1.0), vec2(b * 0.5, 8.0)), 0.0, LIEGT, 0.0, a, [0.0; 4], [0.0; 4], [0.0, 0.0, 0.0, 1.0]);
+                    }
+                }
+            }
+            Herbst | Fruehling if r.width() > 150.0 => {
+                let nr = self.kachel as usize;
+                for i in 0..1 + (r.width() > 600.0) as usize + (nr % 3 == 0) as usize {
+                    let links = (nr + i) % 2 == 0;
+                    let x = 14.0 + z() * (r.width() * 0.3).min(90.0);
+                    let x = if links { r.left() + x } else { r.right() - x };
+                    let (y, farbe, g, winkel) = if j == Herbst {
+                        (r.top() - 3.0 + z() * 3.0, (nr * 2 + i) % 5, 17.0 + z() * 8.0, (1.2 + z() * 1.1) * if links { 1.0 } else { -1.0 })
+                    } else if (nr + i) % 3 == 0 {
+                        (r.top() - 1.0, 3, 17.0 + z() * 5.0, z() * 6.0)
+                    } else {
+                        (r.top() - 1.0, (nr + i) % 3, 11.0 + z() * 5.0, 1.3 + z() * 1.2)
+                    };
+                    self.form(form(pos2(x, y), Vec2::splat(g * 0.8 + 5.0)), 0.0, LIEGT, 0.0, [j as u32 as f32, farbe as f32, g, winkel], [0.0; 4], [0.0; 4], [0.0, 0.0, 0.0, 1.0]);
+                }
+            }
+            _ => {}
+        }
     }
     pub fn mulde(&mut self, r: Rect, radius: f32, tiefe: f32, fuellung: Farbe) {
         self.form(r, self.rundung(r, radius), 2, 2.0, fuellung, [0.0; 4], [0.0; 4], [tiefe, 0.0, 0.0, 1.0]);
@@ -268,6 +336,10 @@ impl Zeichner {
     }
     pub fn rinne(&mut self, r: Rect, wert: f32, warm: f32) {
         self.form(r, r.height() * 0.5, 9, 14.0, [0.0; 4], [0.0; 4], [0.0; 4], [wert, warm, 0.0, 1.0]);
+    }
+    /// Dasselbe fuer Messwerte: in „Polarlicht“ in der Zweitfarbe, rot erst als Warnung
+    pub fn messrinne(&mut self, r: Rect, wert: f32, warm: f32) {
+        self.form(r, r.height() * 0.5, 9, 14.0, [0.0; 4], [0.0; 4], [0.0; 4], [wert, warm, 1.0, 1.0]);
     }
 
     // ---------- Linien ----------

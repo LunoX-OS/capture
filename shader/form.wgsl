@@ -97,6 +97,7 @@ fn rausch(p: vec2<f32>) -> f32 {
 }
 fn saettigen(c: vec3<f32>, k: f32) -> vec3<f32> { let l = dot(c, vec3<f32>(0.2126, 0.7152, 0.0722)); return max(vec3<f32>(l) + (c - l) * k, vec3<f32>(0.0)); }
 fn plasma(t: f32) -> vec3<f32> {
+  if (polar_an()) { return balkenrot(0.75 - 0.75 * t); }
   let a = vec3<f32>(1.0, 0.824, 0.478);
   let b = vec3<f32>(1.0, 0.541, 0.180);
   let c = vec3<f32>(1.0, 0.239, 0.431);
@@ -387,6 +388,7 @@ fn roehre(v: V) -> vec4<f32> {
   let r = v.art.x;
   let d = sd(v.rel, h, r);
   var c = vec4<f32>(0.0, 0.0, 0.0, schatten(sd(v.rel - vec2<f32>(0.0, 14.0), h - vec2<f32>(9.0, 6.0), r), 24.0) * 0.62 * (1.0 - deck(d + 1.0)));
+  if (polar_an()) { c = rahmen_polar(v, d); }
   if (d > 1.0) { return c * v.p.w; }
   let n = richtung(v.rel, h, r);
   // Rahmen aus mattem Schwarz
@@ -399,10 +401,12 @@ fn roehre(v: V) -> vec4<f32> {
   let ni = richtung(v.rel, hi, ri);
   ra = ra * mix(1.0, 0.25, exp(-max(di, 0.0) * 0.55) * max(dot(ni, vec2<f32>(-0.4, -0.9)), 0.0));
   ra = ra + warm(vec3<f32>(1.0, 0.72, 0.45)) * exp(-max(di, 0.0) * 0.75) * max(dot(ni, vec2<f32>(0.3, 0.95)), 0.0) * 0.16;
-  c = ueber(c, vec4<f32>(ra, 1.0) * deck(d));
-  let li = deck(abs(d + 0.6) - 0.6);
-  let kk = mix(0.34, 0.07, smoothstep(-1.0, 0.1, n.y)) + 0.10 * smoothstep(0.4, 1.0, n.y);
-  c = c + vec4<f32>((vec3<f32>(1.0) * kk + warm(vec3<f32>(1.0, 0.55, 0.25)) * zeigernaehe(v.pkt, 190.0) * 0.9) * li, 0.0);
+  if (!polar_an()) {
+    c = ueber(c, vec4<f32>(ra, 1.0) * deck(d));
+    let li = deck(abs(d + 0.6) - 0.6);
+    let kk = mix(0.34, 0.07, smoothstep(-1.0, 0.1, n.y)) + 0.10 * smoothstep(0.4, 1.0, n.y);
+    c = c + vec4<f32>((vec3<f32>(1.0) * kk + warm(vec3<f32>(1.0, 0.55, 0.25)) * zeigernaehe(v.pkt, 190.0) * 0.9) * li, 0.0);
+  }
   if (di < 1.0) {
     // Gewoelbtes Glas
     var q = v.rel / hi;
@@ -648,6 +652,18 @@ fn rinne_relief(v: V) -> vec4<f32> {
   if (v.pkt.x < v.clip.x || v.pkt.y < v.clip.y || v.pkt.x > v.clip.z || v.pkt.y > v.clip.w) { discard; }
   // art.z: 0 Glas, 1 Relief, dazwischen geht eines ins andere ueber
   let k = v.art.z;
+  if (polar_an()) {
+    switch (u32(v.art.y)) {
+      case 1u: { return glas_polar(v); }
+      case 2u: { return mulde_polar(v); }
+      case 8u: { return taste_polar(v, v.p.z); }
+      case 9u: { return rinne_polar(v); }
+      case 11u: { return kappe_polar(v); }
+      case 12u: { return wahl_polar(v); }
+      case 13u: { return liegt(v); }
+      default: {}
+    }
+  }
   switch (u32(v.art.y)) {
     case 0u: { return flaeche(v); }
     case 1u: { return glas(v); }

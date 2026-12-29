@@ -268,6 +268,8 @@ unsafe extern "system" fn verfahren(h: HWND, m: u32, wp: WPARAM, lp: LPARAM) -> 
             }
             _ => {}
         },
+        // Von aussen geschlossen, etwa vom Setup: Sonst ginge nur dieses Fenster weg, und der Prozess bliebe ohne Symbol stehen
+        WM_CLOSE => mit(&mut |d| d.befehl(Befehl::Ende)),
         WM_QUERYENDSESSION => return LRESULT(1),
         WM_ENDSESSION if wp.0 != 0 => {
             // Windows faehrt herunter: eine laufende Aufnahme noch zu Ende schreiben

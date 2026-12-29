@@ -67,7 +67,10 @@ fn main() {
         einstellungen::ablage_in(o.as_ref());
         mit = vec!["--ordner".to_string(), o.clone()];
     }
-    let orte = daten::Orte::neu(ordner.as_deref().map(|o| o.as_ref()));
+    let Some(orte) = daten::Orte::neu(ordner.as_deref().map(|o| o.as_ref())) else {
+        meldung(&format!("{} kann nicht starten.\n\nWindows findet den Ordner für Einstellungen (AppData) nicht. Melde dich einmal ab und wieder an und versuch es dann noch einmal.", name::NAME));
+        std::process::exit(1);
+    };
     if let Some(ziel) = wert("--bild") {
         let g = wert("--groesse").unwrap_or("1600x950".into());
         let (w, h) = g.split_once('x').and_then(|(w, h)| Some((w.parse().ok()?, h.parse().ok()?))).unwrap_or((1600, 950));

@@ -4,7 +4,7 @@
 use super::*;
 use crate::daten::abgleich::Tat;
 use crate::daten::gemeinsam::{Felder, RUHIG};
-use crate::aussehen::{BEWEGUNGEN, FARBTON, GLAS as GLASSTIL, GROESSEN, HINTERGRUENDE, SCHLICHT, STILE};
+use crate::aussehen::{BEWEGUNGEN, FARBTON, GLAS as GLASSTIL, GROESSEN, HINTERGRUENDE, JAHRESZEITEN, POLAR, SCHLICHT, STILE};
 use crate::name::KENNUNG;
 use serde_json::Value;
 
@@ -54,6 +54,16 @@ pub(super) fn felder(a: &Aussehen) -> Felder {
     }
     f
 }
+/// „Polarlicht“ kann noch nicht jedes Programm. Es bleibt deshalb hier und geht nie an alle
+fn nur_hier(feld: &str, wert: &Value) -> bool {
+    feld == "jahreszeit" || feld == "stil" && wert == POLAR
+}
+/// Womit der gemeinsame Look anfaengt, wenn es noch keinen gibt
+pub(super) fn grundstock(a: &Aussehen) -> Felder {
+    let mut f = felder(&if a.stil == POLAR { Aussehen { stil: GLASSTIL.into(), ..a.clone() } } else { a.clone() });
+    f.remove("jahreszeit");
+    f
+}
 /// Ein Hintergrund, den es hier nicht gibt (etwa ein eigenes Bild aus Lunox Deck), laesst den bisherigen stehen
 fn aus_feldern(f: Felder, sonst: &str) -> Aussehen {
     let mut a: Aussehen = serde_json::from_value(Value::Object(f)).unwrap_or_default();
@@ -88,6 +98,8 @@ pub(super) struct Design {
     blende: Option<(Aussehen, f64)>,
     /// Der eingestellte Look, und was davon gezeichnet wird
     wirkt: (Aussehen, Aussehen),
+    /// Diesmal schon auf „Polarlicht“ umgestellt, wie `Eigene::look_neu`
+    umgestellt: [bool; 2],
 }
 
 /// In einer schmalen Spalte liefe der Satz unter die Auswahl
@@ -138,6 +150,10 @@ impl App {
             Some(g) if self.folgt() => aus_feldern(g.look(KENNUNG, &felder(&Aussehen::default())), &eigener.hintergrund),
             _ => eigener,
         };
+        if neu.stil == POLAR && !self.eigene.look_neu[self.folgt() as usize] {
+            // Erst jetzt steht es sicher in der Datei
+            self.eigene.look_neu[self.folgt() as usize] = true;
+        }
         if self.design.basis.as_ref() == Some(&neu) {
             return;
         }
@@ -146,6 +162,22 @@ impl App {
         }
         self.look = neu.clone();
         self.design.basis = Some(neu);
+        self.neuer_look();
+    }
+    /// Einmal: Der Stil wird „Polarlicht“, alles andere bleibt. „Rückgängig“ und „Stil“ holen den alten zurueck
+    fn neuer_look(&mut self) {
+        let i = self.folgt() as usize;
+        // Ist der gemeinsame Look nur gerade nicht zu lesen, dann beim naechsten Start
+        let unklar = self.gemeinsam.is_none() && self.orte.gemeinsam.join("gemeinsam.json").exists();
+        if self.stumm || self.eigene_fest || unklar || self.eigene.look_neu[i] || self.look.stil == POLAR || std::mem::replace(&mut self.design.umgestellt[i], true) {
+            return;
+        }
+        self.design.davor.push(self.look.clone());
+        self.look.stil = POLAR.into();
+        self.design.ab = self.zeit;
+        if self.eigene.begruesst {
+            self.hinweisen("Neues Aussehen. Das bisherige holst du unter Einstellungen, Look, „Stil“ zurück.");
+        }
     }
     pub(super) fn look_schreiben(&mut self) {
         let Some(b) = self.design.basis.clone().filter(|b| *b != self.look && !self.stumm) else { return };
@@ -194,7 +226,7 @@ impl App {
         }
     }
     fn ueberschrift(&mut self, x: f32, y: f32, text: &str) {
-        self.z.links(x + 4.0, y, text, stil(14.0, 600.0, t2()));
+        self.z.links(x + 4.0, y, text, stil(14.0, 600.0, teile::zwischen()));
     }
     fn d_look(&mut self, ui: &egui::Ui, r: Rect, t0: f64) {
         self.ueberschrift(r.left(), r.top() + 26.0, "Fertige Looks");
@@ -241,8 +273,8 @@ impl App {
             self.look.groesse = GROESSEN[n].1;
         }
         let q = zeile(1);
-        self.posten(q, "Stil", wenn_platz(q, "Schlicht ist ruhig, ohne Leuchten"));
-        if let (Some(n), _) = self.auswahl(ui, "stil", x, q.center().y, &STILE.map(|s| s.0), self.look.schlicht() as usize) {
+        self.posten(q, "Stil", wenn_platz(q, "Polarlicht geht mit der Jahreszeit"));
+        if let (Some(n), _) = self.auswahl(ui, "stil", x, q.center().y, &STILE.map(|s| s.0), STILE.iter().position(|s| s.1 == self.look.stil).unwrap_or(STILE.len())) {
             self.look.stil = STILE[n].1.into();
         }
         let q = zeile(2);
@@ -256,7 +288,33 @@ impl App {
             self.look.hell = n == 1;
         }
     }
+    /// In „Polarlicht“ ist der Grund immer derselbe, waehlen kann man, was davor faellt
+    fn d_jahreszeit(&mut self, ui: &egui::Ui, r: Rect, t0: f64) {
+        const NAMEN: [(&str, &str); 6] = [("Automatisch", "Wechselt mit dem Kalender."), ("Winter", "Schnee liegt auf den Kacheln."), ("Frühling", "Blüten liegen auf den Kacheln."), ("Sommer", "Ein paar Blätter und warmes Licht."), ("Herbst", "Buntes Laub liegt auf den Kacheln."), ("Aus", "Nur der ruhige Grund.")];
+        let k = self.auftritt(t0, 0);
+        let m = self.z.mit(k, vec2(0.0, 16.0 * (1.0 - k)));
+        self.ueberschrift(r.left(), r.top() + 26.0, "Jahreszeit");
+        let wahl = JAHRESZEITEN.iter().position(|j| *j == self.look.jahreszeit).unwrap_or(0);
+        let b = (r.width() - 20.0) / 3.0;
+        for (i, (name, _)) in NAMEN.iter().enumerate() {
+            let q = Rect::from_min_size(pos2(r.left() + (i % 3) as f32 * (b + 10.0), r.top() + 48.0 + (i / 3) as f32 * 52.0), vec2(b, 42.0));
+            if self.pille(ui, Id::unique(("jahreszeit", i)), q, None, name, i == wahl, 14.0) {
+                self.look.jahreszeit = JAHRESZEITEN[i].into();
+            }
+        }
+        self.z.links(r.left() + 4.0, r.top() + 168.0, NAMEN[wahl].1, stil(13.0, 440.0, t3()));
+        let q = Rect::from_min_size(pos2(r.left(), r.top() + 196.0), vec2(r.width(), 58.0));
+        let ruht = self.look.still() || self.look.hg_tempo < 0.5;
+        self.posten(q, "Jahreszeit bewegt sich", if ruht { "Steht still: So will es „Bewegung“ unter Look" } else { "Aus ist am sparsamsten. Im Spiel und am Akku steht es immer still" });
+        self.eigene.bewegt ^= self.schalter(ui, Id::unique("bewegt"), pos2(q.right() - 26.0, q.center().y), self.eigene.bewegt);
+        self.z.linie(q.left_bottom(), q.right_bottom(), 1.0, fein(0.07));
+        self.z.text_in(pos2(r.left() + 4.0, q.bottom() + 16.0), Align2::LEFT_TOP, "Die bewegten Hintergründe von früher gibt es im Stil „Glas“, unter Look.", stil(13.0, 440.0, t3()), r.width() - 8.0, 2);
+        self.z.zurueck(m);
+    }
     fn d_hintergrund(&mut self, ui: &egui::Ui, r: Rect, t0: f64) {
+        if self.look.stil == POLAR {
+            return self.d_jahreszeit(ui, r, t0);
+        }
         const L: f32 = 12.0;
         let spalten = if r.width() > 760.0 { 6 } else { 3 };
         let zeilen = HINTERGRUENDE.len().div_ceil(spalten);
@@ -298,13 +356,13 @@ impl App {
         self.reihe(ui, q.with_max_x(q.left() + b), &GRUND);
         let jetzt = HINTERGRUENDE.iter().find(|h| h.0 == self.sicht.hintergrund).unwrap_or(&HINTERGRUENDE[0]);
         let satz = self.tipp.take().unwrap_or(if self.sicht.hg_tempo < 1.0 && self.look.hg_tempo >= 1.0 { "Steht still: So wollen es Stil und Bewegung" } else { jetzt.2 });
-        self.z.links(q.left() + b + 24.0, q.center().y - 12.0, jetzt.1, stil(17.0, 640.0, t1()));
+        self.z.links(q.left() + b + 24.0, q.center().y - 12.0, jetzt.1, stil(17.0, 640.0, kopf()));
         self.z.text_in(pos2(q.left() + b + 24.0, q.center().y + 12.0), Align2::LEFT_CENTER, satz, stil(13.0, 440.0, t3()), q.width() - b - 30.0, 1);
         self.z.zurueck(m);
     }
     fn d_feinheiten(&mut self, ui: &egui::Ui, r: Rect, t0: f64) {
         // Regler, die gerade nichts tun, brauchen eine Erklaerung
-        let licht = if self.look.schlicht() { "Im Stil „Schlicht“ bleiben Plasma, Mauslicht und Röhre aus" } else if self.look.still() { "Ohne Bewegung bleibt das Mauslicht aus" } else { "0 schaltet den Effekt ab" };
+        let licht = if self.look.stil == POLAR { "Im Stil „Polarlicht“ bleiben Plasma und Mauslicht aus" } else if self.look.schlicht() { "Im Stil „Schlicht“ bleiben Plasma, Mauslicht und Röhre aus" } else if self.look.still() { "Ohne Bewegung bleibt das Mauslicht aus" } else { "0 schaltet den Effekt ab" };
         let h = (r.height() - 12.0) / 3.0;
         for (i, (name, satz, liste)) in [("Glas", "die Scheiben, auf denen alles liegt", &GLAS[..]), ("Knöpfe", "Tiefe 0 macht sie wieder aus Glas", &KNOEPFE[..]), ("Licht und Bewegung", licht, &LICHT[..])].into_iter().enumerate() {
             let k = self.auftritt(t0, i * 2);
@@ -313,7 +371,7 @@ impl App {
             if i > 0 {
                 self.z.linie(q.left_top(), q.right_top(), 1.0, fein(0.07));
             }
-            let x = self.z.links(q.left() + 4.0, q.top() + 26.0, name, stil(14.5, 620.0, t1())).right();
+            let x = self.z.links(q.left() + 4.0, q.top() + 26.0, name, stil(14.5, 620.0, kopf())).right();
             self.z.links(x + 12.0, q.top() + 26.5, satz, stil(12.5, 440.0, t3()));
             self.reihe(ui, q.with_min_y(q.top() + 40.0), liste);
             self.z.zurueck(m);
@@ -410,10 +468,10 @@ impl App {
     pub(super) fn wie_alle(&mut self, ui: &egui::Ui, r: Rect, t0: f64) {
         let k = self.auftritt(t0, 1);
         let m = self.z.mit(k, vec2(0.0, 10.0 * (1.0 - k)));
-        self.z.links(r.left() + 20.0, r.top() + 32.0, "Wie alle", stil(17.0, 640.0, t1()));
+        self.z.links(r.left() + 20.0, r.top() + 32.0, "Wie alle", stil(17.0, 640.0, kopf()));
         self.z.linie(pos2(r.left() + 14.0, r.top() + 62.0), pos2(r.right() - 14.0, r.top() + 62.0), 1.0, fein(0.08));
         let (gibt_es, folgt) = (self.gemeinsam.is_some(), self.folgt());
-        let namen: Vec<String> = self.gemeinsam.as_ref().and_then(|g| g.ausnahmen(KENNUNG)).map(|a| a.keys().cloned().collect()).unwrap_or_default();
+        let namen: Vec<String> = self.gemeinsam.as_ref().and_then(|g| g.ausnahmen(KENNUNG)).map(|a| a.iter().filter(|(k, w)| !nur_hier(k, w)).map(|(k, _)| k.clone()).collect()).unwrap_or_default();
         let anders = if folgt { bereiche(&namen) } else { Vec::new() };
         let q = Rect::from_min_size(pos2(r.left() + 14.0, r.top() + 74.0), vec2(r.width() - 28.0, 58.0));
         self.z.links(q.left() + 8.0, q.center().y - 9.0, "Look aller Lunox-Programme", stil(14.0, 560.0, t1()));
@@ -425,12 +483,16 @@ impl App {
                 // Zum ersten Mal allein: Es faengt mit dem an, was gerade da ist
                 self.eigene.aussehen = felder(&self.look);
             }
+            // Wer selbst umschaltet, bekommt das neue Aussehen nicht noch einmal ungefragt
+            self.eigene.look_neu = [true; 2];
             self.abgleich.geben(vec![Tat::Folgen(KENNUNG.into(), !folgt)]);
         }
         let text = if !gibt_es {
             "Sobald du in Lunox OS oder hier einen Look für alle festlegst, sehen alle Lunox-Programme gleich aus.".to_string()
         } else if !folgt {
             "Was du hier änderst, gilt nur für Lunox Capture. Dein Look für alle bleibt, wie er ist.".into()
+        } else if anders.is_empty() && self.look.stil == POLAR {
+            "Farbe, Helligkeit und Größe sind wie bei den anderen. Den Stil „Polarlicht“ hat jedes Programm für sich.".into()
         } else if anders.is_empty() {
             "Es sieht genauso aus wie die anderen. Was du hier änderst, gilt nur für Lunox Capture, bis du es für alle nimmst.".into()
         } else {
@@ -451,26 +513,36 @@ impl App {
         self.z.zurueck(m2);
         if self.pille(ui, Id::unique("anfang"), halb(false, u), None, "Auf Anfang", false, 13.0) {
             self.design.davor.push(self.look.clone());
-            self.look = Aussehen::default();
+            self.look = Aussehen { stil: POLAR.into(), ..Default::default() };
             self.design.ab = self.zeit;
         }
         let o = u - 50.0;
         if !gibt_es || !folgt || !anders.is_empty() {
             let q = if folgt { halb(true, o) } else { halb(true, o).union(halb(false, o)) };
             if self.pille(ui, Id::unique("fuer-alle"), q, None, "Für alle nehmen", false, 13.0) {
-                let mut t: Vec<Tat> = felder(&self.look).into_iter().map(|(k, w)| Tat::Feld(None, k, w)).collect();
-                t.extend([Tat::AusnahmenWeg(KENNUNG.into()), Tat::Folgen(KENNUNG.into(), true)]);
+                self.eigene.look_neu = [true; 2];
                 self.design.basis = Some(self.look.clone());
-                self.abgleich.geben(t);
+                self.abgleich.geben(fuer_alle(&self.look));
             }
             if folgt && self.pille(ui, Id::unique("wieder"), halb(false, o), None, "Wieder wie alle", true, 13.0) {
                 self.look = self.design.basis.clone().unwrap_or_default();
-                self.abgleich.geben(vec![Tat::AusnahmenWeg(KENNUNG.into())]);
+                self.abgleich.geben(ohne_ausnahmen(&self.look));
                 self.design.davor.clear();
             }
         }
         self.z.zurueck(m);
     }
+}
+/// Alle Ausnahmen weg, bis auf das, was es nur hier gibt
+fn ohne_ausnahmen(a: &Aussehen) -> Vec<Tat> {
+    let hier = felder(a).into_iter().filter(|(k, w)| nur_hier(k, w)).map(|(k, w)| Tat::Feld(Some(KENNUNG.into()), k, w));
+    std::iter::once(Tat::AusnahmenWeg(KENNUNG.into())).chain(hier).collect()
+}
+fn fuer_alle(a: &Aussehen) -> Vec<Tat> {
+    let mut t: Vec<Tat> = felder(a).into_iter().filter(|(k, w)| !nur_hier(k, w)).map(|(k, w)| Tat::Feld(None, k, w)).collect();
+    t.extend(ohne_ausnahmen(a));
+    t.push(Tat::Folgen(KENNUNG.into(), true));
+    t
 }
 /// Felder in Worten, jedes nur einmal
 fn bereiche(felder: &[String]) -> Vec<&'static str> {
@@ -479,7 +551,7 @@ fn bereiche(felder: &[String]) -> Vec<&'static str> {
         let n = match f.as_str() {
             "hell" => "Hell oder dunkel",
             "farbton" => "Farbe",
-            "hintergrund" | "hg_staerke" | "hg_tempo" | "bunt" => "Hintergrund",
+            "hintergrund" | "hg_staerke" | "hg_tempo" | "bunt" | "jahreszeit" => "Hintergrund",
             "schein" | "plasma" | "zeigerlicht" | "roehre" => "Licht",
             "bewegung" => "Bewegung",
             "groesse" => "Größe",
@@ -509,6 +581,86 @@ mod tests {
         let f = fertiger_look(3, &Aussehen { bewegung: 0.0, hg_tempo: 0.0, ..a });
         assert_eq!((f.groesse, f.bewegung, f.hg_tempo, f.stil.as_str()), (88.0, 0.0, 0.0, GLASSTIL));
         assert_eq!(aus_feldern(serde_json::json!({"groesse": 900, "stil": "bunt"}).as_object().cloned().unwrap(), "mond").groesse, 130.0);
+    }
+    /// Zweimal gestartet: einmal „Polarlicht“, nur hier, und der Weg zurueck haelt
+    #[test]
+    fn neuer_look_einmal_und_nur_hier() {
+        let o = std::env::temp_dir().join(format!("lunox-capture-neuer-look-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&o);
+        let orte = Orte { daten: o.join("d"), gemeinsam: o.join("g"), deck: o.join("deck") };
+        std::fs::create_dir_all(&orte.gemeinsam).unwrap();
+        std::fs::create_dir_all(&orte.daten).unwrap();
+        std::fs::write(orte.daten.join("einstellungen.json"), serde_json::json!({ "ordner": o.join("clips") }).to_string()).unwrap();
+        let datei = orte.gemeinsam.join("gemeinsam.json");
+        std::fs::write(&datei, r#"{"fassung": 1, "aussehen": {"farbton": 200.0, "hell": true, "stil": "schlicht"}}"#).unwrap();
+        let lesen = || serde_json::from_str::<Value>(&std::fs::read_to_string(&datei).unwrap()).unwrap();
+        let auf = || App::neu(egui::Context::default(), orte.clone(), Vec::new(), Arc::new(|| {}), false);
+        let runde = |a: &mut App| {
+            for _ in 0..300 {
+                a.zeit += 1.0;
+                a.look_pflegen();
+                std::thread::sleep(std::time::Duration::from_millis(5));
+                if !a.abgleich.beschaeftigt() && a.design.basis.as_ref() == Some(&a.look) {
+                    break;
+                }
+            }
+            a.zeit += 1.0;
+            a.look_pflegen();
+        };
+        let mut a = auf();
+        assert_eq!((a.sicht.stil.as_str(), a.look.hell, a.look.farbton), (POLAR, true, 200.0));
+        runde(&mut a);
+        a.schluss();
+        let v = lesen();
+        assert_eq!(v["aussehen"], serde_json::json!({"farbton": 200.0, "hell": true, "stil": "schlicht"}));
+        assert_eq!(v["apps"][KENNUNG]["ausnahmen"], serde_json::json!({"stil": "polar"}));
+        assert_eq!(a.eigene.look_neu, [false, true]);
+        // Zurueck auf den alten Stil: Beim naechsten Start bleibt es dabei
+        a = auf();
+        a.look.stil = SCHLICHT.into();
+        runde(&mut a);
+        a.schluss();
+        a = auf();
+        runde(&mut a);
+        assert_eq!(a.look.stil, SCHLICHT);
+        // Fuer alle nehmen gibt den anderen kein „Polarlicht“, hier bleibt es
+        a.look.stil = POLAR.into();
+        a.look.farbton = 90.0;
+        runde(&mut a);
+        a.abgleich.geben(fuer_alle(&a.look));
+        runde(&mut a);
+        assert_eq!((a.look.stil.as_str(), a.look.farbton), (POLAR, 90.0));
+        a.schluss();
+        let v = lesen();
+        assert_eq!((&v["aussehen"]["stil"], &v["aussehen"]["farbton"], v["aussehen"].get("jahreszeit")), (&Value::from("schlicht"), &Value::from(90.0), None));
+        assert_eq!(v["apps"][KENNUNG]["ausnahmen"]["stil"], "polar");
+        // Ganz neu, ohne jede Datei: gleich „Polarlicht“, auch nach dem Neustart
+        std::fs::remove_file(&datei).unwrap();
+        std::fs::remove_file(orte.daten.join("fenster.json")).unwrap();
+        for _ in 0..2 {
+            a = auf();
+            assert_eq!(a.sicht.stil, POLAR);
+            runde(&mut a);
+            a.schluss();
+            assert_eq!((a.look.stil.as_str(), a.eigene.look_neu), (POLAR, [true, false]));
+        }
+        // Kommt spaeter ein gemeinsamer Look dazu, bleibt er fuer die anderen, wie er ist
+        std::fs::write(&datei, r#"{"fassung": 1, "aussehen": {"hell": true, "stil": "glas"}}"#).unwrap();
+        for _ in 0..2 {
+            a = auf();
+            runde(&mut a);
+            a.schluss();
+            assert_eq!((a.look.stil.as_str(), a.look.hell), (POLAR, true));
+        }
+        assert_eq!(lesen()["aussehen"], serde_json::json!({"hell": true, "stil": "glas"}));
+        // Eine kaputte Datei stellt nichts um
+        std::fs::write(&datei, "{halb").unwrap();
+        std::fs::remove_file(orte.daten.join("fenster.json")).unwrap();
+        a = auf();
+        assert_eq!(a.look.stil, GLASSTIL);
+        a.schluss();
+        assert_eq!(std::fs::read(&datei).unwrap(), b"{halb");
+        let _ = std::fs::remove_dir_all(o);
     }
     #[test]
     fn look_geht_heil_durch_die_datei() {

@@ -58,7 +58,18 @@ fn schirm(a: vec3<f32>, b: vec3<f32>) -> vec3<f32> { return 1.0 - (1.0 - min(a, 
   return vec4<f32>(c, 1.0);
 }
 
-@fragment fn fs_kopie(e: Aus) -> @location(0) vec4<f32> { return vec4<f32>(textureSampleLevel(t, s, e.uv, 0.0).rgb, 1.0); }
+// Grund des Looks „Polarlicht“: steht still, Farben und Masse aus WERTE.txt (1600 x 900). Das Licht oben rechts liegt vorn
+@fragment fn fs_polar(e: Aus) -> @location(0) vec4<f32> {
+  let p = e.uv * vec2<f32>(1600.0, 900.0);
+  let rechts = clamp(1.0 - length((p - vec2<f32>(1330.0, -120.0)) / vec2<f32>(1200.0, 700.0)), 0.0, 1.0);
+  let links = clamp(1.0 - length((p - vec2<f32>(260.0, 1010.0)) / vec2<f32>(1000.0, 680.0)), 0.0, 1.0);
+  let d = mix(mix(vec4<f32>(0.0118, 0.1059, 0.1294, 1.0000).rgb, vec4<f32>(0.0000, 0.1922, 0.2353, 1.0000).rgb, links), vec4<f32>(0.0000, 0.2471, 0.3020, 1.0000).rgb, rechts);
+  let h = mix(mix(vec4<f32>(0.8078, 0.8941, 0.9216, 1.0000).rgb, vec4<f32>(0.7255, 0.8510, 0.8902, 1.0000).rgb, links), vec4<f32>(0.9569, 0.9882, 0.9961, 1.0000).rgb, rechts);
+  return vec4<f32>(mix(d, h, g.hell), 1.0);
+}
+
+// Deckung 0: So steht am Ende in der Szene, wie viel die Oberflaeche verdeckt
+@fragment fn fs_kopie(e: Aus) -> @location(0) vec4<f32> { return vec4<f32>(textureSampleLevel(t, s, e.uv, 0.0).rgb, 0.0); }
 
 // ---------- Weichzeichner: verkleinern (13 Stellen) und vergroessern (Zelt) ----------
 @fragment fn fs_klein(e: Aus) -> @location(0) vec4<f32> {

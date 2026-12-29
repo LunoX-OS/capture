@@ -68,6 +68,52 @@ struct EndeWerte {
     frei: f32,
 }
 
+/// Mehr Kacheln hat keine Seite
+const KACHELN: usize = 48;
+/// Aufbau wie in jahreszeit.wgsl
+#[repr(C)]
+#[derive(Clone, Copy, bytemuck::Pod, bytemuck::Zeroable)]
+struct ZeitWerte {
+    groesse: [f32; 2],
+    ppp: f32,
+    zeit: f32,
+    art: f32,
+    hell: f32,
+    hinter: f32,
+    zahl: f32,
+    kacheln: [[f32; 4]; KACHELN],
+    schrift: [[f32; 4]; 2],
+}
+
+/// Was gerade faellt
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum Jahreszeit {
+    Winter = 1,
+    Fruehling,
+    Sommer,
+    Herbst,
+}
+impl Jahreszeit {
+    /// Teile auf einer Flaeche von 1600 x 900 Punkten
+    fn zahl(self) -> f32 {
+        match self {
+            Self::Winter => 95.0,
+            Self::Fruehling => 24.0,
+            Self::Sommer => 22.0,
+            Self::Herbst => 17.0,
+        }
+    }
+}
+/// Der ruhige Look „Polarlicht“: eigener, stehender Grund und davor die Jahreszeit
+#[derive(Clone, Copy)]
+pub struct Polar {
+    /// Was faellt, seine eigene Uhr, und wie stark es durch die Kacheln scheint
+    pub zeit: Option<(Jahreszeit, f32)>,
+    pub hinter: f32,
+    /// Schrift, die ohne Kachel auf dem Grund steht: Mitte und halbe Groesse in Punkten
+    pub schrift: [[f32; 4]; 2],
+}
+
 /// Welcher Hintergrund, und wie er sich mit dem Plasma-Licht vertraegt
 #[derive(Clone, Copy)]
 pub struct Hintergrund<'a> {
@@ -106,6 +152,7 @@ pub struct Auftrag<'a> {
     pub farbton: f32,
     pub schein: f32,
     pub roehre_kraft: f32,
+    pub polar: Option<Polar>,
     /// Ohne Bewegung: Nichts flackert, und ein neuer Hintergrund ist sofort da
     pub still: bool,
 }
@@ -141,6 +188,7 @@ pub struct Grafik {
     bgl_grund: BindGroupLayout,
     bgl_form: BindGroupLayout,
     bgl_ende: BindGroupLayout,
+    bgl_zeit: BindGroupLayout,
     m_bilder: ShaderModule,
     /// Je Hintergrund ein Programm, gebaut beim ersten Zeigen
     hintergruende: std::collections::HashMap<String, RenderPipeline>,
@@ -151,11 +199,16 @@ pub struct Grafik {
     p_form: RenderPipeline,
     p_kopie: RenderPipeline,
     p_ende: RenderPipeline,
+    p_polar: RenderPipeline,
+    p_zeit: RenderPipeline,
     pub format: TextureFormat,
     abtaster: Sampler,
     u_grund: Buffer,
     u_form: [Buffer; 3],
     u_ende: Buffer,
+    u_zeit: Buffer,
+    /// Was beim letzten ganzen Bild fiel und wie viele Teile, fuer `nur_zeit`
+    faellt: Option<(ZeitWerte, u32)>,
     formen: [Buffer; 3],
     egui: [Renderer; 4],
     leer: Tex,
@@ -191,8 +244,9 @@ fn neu_tex(dev: &Device, name: &str, w: u32, h: u32, stufen: u32, fmt: TextureFo
     Tex { tex, sicht, stufen: st, w, h }
 }
 
-/// Beim Entwickeln kommen die Shader aus KZ_SHADER (Ordner), sonst aus der exe.
+/// Im Entwicklungsbau kommen die Shader aus KZ_SHADER (Ordner), sonst immer aus der exe.
 fn quelle(name: &str) -> String {
+    #[cfg(debug_assertions)]
     if let Ok(d) = std::env::var("KZ_SHADER") {
         if let Ok(t) = std::fs::read_to_string(std::path::Path::new(&d).join(name)) {
             return t;
@@ -203,6 +257,9 @@ fn quelle(name: &str) -> String {
         "bilder.wgsl" => include_str!("../shader/bilder.wgsl"),
         "grund.wgsl" => include_str!("../shader/grund.wgsl"),
         "form.wgsl" => include_str!("../shader/form.wgsl"),
+        "polar.wgsl" => include_str!("../shader/polar.wgsl"),
+        "laub.wgsl" => include_str!("../shader/laub.wgsl"),
+        "jahreszeit.wgsl" => include_str!("../shader/jahreszeit.wgsl"),
         _ => include_str!("../shader/ende.wgsl"),
     }
     .to_string()
@@ -274,11 +331,13 @@ impl Grafik {
         let bgl_grund = dev.create_bind_group_layout(&BindGroupLayoutDescriptor { label: Some("grund"), entries: &[uni(0), bild(1), abt(2), bild(3)] });
         let bgl_form = dev.create_bind_group_layout(&BindGroupLayoutDescriptor { label: Some("form"), entries: &[uni(0), bild(1), bild(2), abt(3), bild(4)] });
         let bgl_ende = dev.create_bind_group_layout(&BindGroupLayoutDescriptor { label: Some("ende"), entries: &[uni(0), bild(1), abt(2), bild(3)] });
+        let bgl_zeit = dev.create_bind_group_layout(&BindGroupLayoutDescriptor { label: Some("zeit"), entries: &[uni(0), bild(1)] });
 
-        let modul = |n: &str, kopf: bool| dev.create_shader_module(ShaderModuleDescriptor { label: Some(n), source: ShaderSource::Wgsl(if kopf { quelle("kopf.wgsl") + &quelle(n) } else { quelle(n) }.into()) });
-        let (m_grund, m_bilder, m_form, m_ende) = (modul("grund.wgsl", true), modul("bilder.wgsl", true), modul("form.wgsl", false), modul("ende.wgsl", false));
+        let modul = |n: &str, vor: &[&str]| dev.create_shader_module(ShaderModuleDescriptor { label: Some(n), source: ShaderSource::Wgsl((vor.iter().map(|v| quelle(v)).collect::<String>() + &quelle(n)).into()) });
+        let (m_grund, m_bilder, m_form, m_ende) = (modul("grund.wgsl", &["kopf.wgsl"]), modul("bilder.wgsl", &["kopf.wgsl"]), modul("form.wgsl", &["laub.wgsl", "polar.wgsl"]), modul("ende.wgsl", &[]));
+        let m_zeit = modul("jahreszeit.wgsl", &["laub.wgsl"]);
 
-        let bau = |name: &str, m: &ShaderModule, bgl: &BindGroupLayout, fs: &str, fmt: TextureFormat, blend: Option<BlendState>, formen: bool| bauen(&dev, name, m, bgl, fs, fmt, blend, formen);
+        let bau = |name: &str, m: &ShaderModule, bgl: &BindGroupLayout, fs: &str, fmt: TextureFormat, blend: Option<BlendState>, formen: bool| bauen(&dev, name, m, bgl, fs, fmt, blend, if formen { Punkte::Formen } else { Punkte::Vollbild });
         let p_grund = bau("grund", &m_grund, &bgl_grund, "fs_grund", HDR, None, false);
         let p_klein = bau("klein", &m_grund, &bgl_grund, "fs_klein", HDR, None, false);
         let p_hell = bau("hell", &m_grund, &bgl_grund, "fs_hell", HDR, None, false);
@@ -286,6 +345,8 @@ impl Grafik {
         let p_kopie = bau("kopie", &m_grund, &bgl_grund, "fs_kopie", HDR, None, false);
         let p_form = bau("form", &m_form, &bgl_form, "fs", HDR, Some(BlendState::PREMULTIPLIED_ALPHA_BLENDING), true);
         let p_ende = bau("ende", &m_ende, &bgl_ende, "fs", format, None, false);
+        let p_polar = bau("polar", &m_grund, &bgl_grund, "fs_polar", HDR, None, false);
+        let p_zeit = bauen(&dev, "zeit", &m_zeit, &bgl_zeit, "fs", format, Some(BlendState::PREMULTIPLIED_ALPHA_BLENDING), Punkte::Ecken);
 
         let abtaster = dev.create_sampler(&SamplerDescriptor {
             label: Some("linear"),
@@ -300,6 +361,7 @@ impl Grafik {
         let u_grund = puffer("u_grund", std::mem::size_of::<GrundWerte>(), BufferUsages::UNIFORM);
         let u_form = [0, 1, 2].map(|_| puffer("u_form", std::mem::size_of::<BildWerte>(), BufferUsages::UNIFORM));
         let u_ende = puffer("u_ende", std::mem::size_of::<EndeWerte>(), BufferUsages::UNIFORM);
+        let u_zeit = puffer("u_zeit", std::mem::size_of::<ZeitWerte>(), BufferUsages::UNIFORM);
         let formen = [0, 1, 2].map(|_| puffer("formen", 256 * std::mem::size_of::<Form>(), BufferUsages::VERTEX));
         let egui = [0, 1, 2, 3].map(|_| Renderer::new(&dev, HDR, RendererOptions { dithering: false, ..Default::default() }));
         let leer = neu_tex(&dev, "leer", 1, 1, 1, HDR);
@@ -307,8 +369,8 @@ impl Grafik {
         Ok((
             Self {
                 weg,
-                adapter, dev, queue, bgl_grund, bgl_form, bgl_ende, m_bilder, hintergruende: Default::default(), p_grund, p_klein, p_hell, p_gross, p_form, p_kopie, p_ende, format, abtaster,
-                u_grund, u_form, u_ende, formen, egui, leer, schirm, ziel: None, rauch_bild: (-1, 0), wechsel: (-9.0, 0.0, 0.0), foto: None,
+                adapter, dev, queue, bgl_grund, bgl_form, bgl_ende, bgl_zeit, m_bilder, hintergruende: Default::default(), p_grund, p_klein, p_hell, p_gross, p_form, p_kopie, p_ende, p_polar, p_zeit, format, abtaster,
+                u_grund, u_form, u_ende, u_zeit, faellt: None, formen, egui, leer, schirm, ziel: None, rauch_bild: (-1, 0), wechsel: (-9.0, 0.0, 0.0), foto: None,
             },
             flaeche,
         ))
@@ -378,8 +440,8 @@ impl Grafik {
         }
         let hg = a.hintergrund;
         let programm = if hg.foto.is_some() { "eigen" } else { hg.id };
-        if !self.hintergruende.contains_key(programm) {
-            let p = bauen(&self.dev, programm, &self.m_bilder, &self.bgl_grund, &format!("fs_{programm}"), HDR, None, false);
+        if a.polar.is_none() && !self.hintergruende.contains_key(programm) {
+            let p = bauen(&self.dev, programm, &self.m_bilder, &self.bgl_grund, &format!("fs_{programm}"), HDR, None, Punkte::Vollbild);
             self.hintergruende.insert(programm.to_string(), p);
         }
         if let Some(f) = hg.foto.filter(|_| self.foto.as_ref().is_none_or(|f| f.0 != hg.id || f.1 != hg.bunt)) {
@@ -397,7 +459,7 @@ impl Grafik {
         }
         // Ein neuer Hintergrund blendet ueber: das letzte Bild des alten bleibt dafuer stehen
         let art = hg.id.bytes().fold(7u64 + hg.bunt as u64, |h, b| h.wrapping_mul(31).wrapping_add(b as u64));
-        if self.rauch_bild.1 != art {
+        if a.polar.is_none() && self.rauch_bild.1 != art {
             let z = self.ziel.as_mut().unwrap();
             if self.rauch_bild.0 >= 0 {
                 std::mem::swap(&mut z.rauch, &mut z.alt);
@@ -437,7 +499,7 @@ impl Grafik {
         };
         self.queue.write_buffer(&self.u_grund, 0, bytemuck::bytes_of(&gw));
         for (i, u) in self.u_form.iter().enumerate() {
-            let bw = BildWerte { groesse: [w as f32, h as f32], ppp: a.ppp, zeit: uhr, zeiger: a.zeiger, zeiger_an: a.zeiger_an, phase: i as f32, roehre: a.roehre, modus: [a.hell, a.farbton, a.roehre_kraft, crate::palette::warnt_gelb(a.farbton * 360.0) as u8 as f32], relief: a.relief };
+            let bw = BildWerte { groesse: [w as f32, h as f32], ppp: a.ppp, zeit: uhr, zeiger: a.zeiger, zeiger_an: a.zeiger_an, phase: i as f32, roehre: a.roehre, modus: [a.hell, a.farbton, a.roehre_kraft, crate::palette::warnt_gelb(a.farbton * 360.0) as u8 as f32], relief: [a.relief[0], a.relief[1], a.relief[2], a.polar.is_some() as u8 as f32] };
             self.queue.write_buffer(u, 0, bytemuck::bytes_of(&bw));
         }
         self.queue.write_buffer(&self.u_ende, 0, bytemuck::bytes_of(&EndeWerte { schein: 0.62 * a.schein, zeit: uhr, deckkraft: a.deckkraft, frei: 0.0 }));
@@ -467,12 +529,16 @@ impl Grafik {
         let z = self.ziel.as_ref().unwrap();
 
         // Rauch nur 30-mal je Sekunde neu rechnen
-        let takt = ((a.zeit * 30.0).floor() as i64, art);
+        let takt = if a.polar.is_some() { self.rauch_bild } else { ((a.zeit * 30.0).floor() as i64, art) };
         if takt != self.rauch_bild {
             let foto = self.foto.as_ref().filter(|_| hg.foto.is_some()).map_or(&self.leer.sicht, |f| &f.2.sicht);
             self.vollbild(&mut enc, "rauch", &self.hintergruende[programm], foto, &z.rauch.sicht, false);
         }
-        self.vollbild2(&mut enc, "grund", &self.p_grund, [&z.rauch.sicht, &z.alt.sicht], &z.grund.sicht, false);
+        if a.polar.is_some() {
+            self.vollbild(&mut enc, "polar", &self.p_polar, &self.leer.sicht, &z.grund.sicht, false);
+        } else {
+            self.vollbild2(&mut enc, "grund", &self.p_grund, [&z.rauch.sicht, &z.alt.sicht], &z.grund.sicht, false);
+        }
         self.vollbild(&mut enc, "weich", &self.p_klein, &z.grund.sicht, &z.weich.stufen[0], false);
         for i in 1..STUFEN as usize {
             self.vollbild(&mut enc, "weich", &self.p_klein, &z.weich.stufen[i - 1], &z.weich.stufen[i], false);
@@ -515,6 +581,28 @@ impl Grafik {
             self.vollbild(&mut enc, "schein", &self.p_gross, &z.schein.stufen[i + 1], &z.schein.stufen[i], true);
         }
 
+        self.faellt = a.polar.and_then(|p| Some((p.zeit?, p))).map(|((j, zeit), Polar { hinter, schrift, .. })| {
+            let mut kacheln = [[0.0; 4]; KACHELN];
+            // Glas und Bildroehre, die beim Anordnen nur halb zu sehen ist
+            let da = a.formen[0].iter().filter(|f| matches!(f.art[1] as u32, 1 | 6) && f.p[3] > 0.4).take(KACHELN);
+            let zahl = da.zip(&mut kacheln).map(|(f, k)| *k = f.mitte).count();
+            let flaeche = (w * h) as f32 / (a.ppp * a.ppp) / (1600.0 * 900.0);
+            (ZeitWerte { groesse: [w as f32, h as f32], ppp: a.ppp, zeit, art: j as u32 as f32, hell: a.hell, hinter, zahl: zahl as f32, kacheln, schrift }, (j.zahl() * flaeche.clamp(0.4, 2.5)) as u32)
+        });
+        self.ende(&mut enc, nach);
+        self.rauch_bild = takt;
+        vorher.push(enc.finish());
+        self.queue.submit(vorher);
+        for r in &mut self.egui {
+            for id in &a.delta.free {
+                r.free_texture(id);
+            }
+        }
+    }
+
+    /// Letzter Schritt: die fertige Szene mit ihrem Schein, davor, was gerade faellt
+    fn ende(&self, enc: &mut CommandEncoder, nach: &TextureView) {
+        let Some(z) = &self.ziel else { return };
         let bg = self.dev.create_bind_group(&BindGroupDescriptor {
             label: Some("ende"),
             layout: &self.bgl_ende,
@@ -525,20 +613,33 @@ impl Grafik {
                 BindGroupEntry { binding: 3, resource: BindingResource::TextureView(&z.schein.stufen[0]) },
             ],
         });
-        {
-            let mut rp = beginne(&mut enc, "ende", nach, false);
-            rp.set_pipeline(&self.p_ende);
+        let mut rp = beginne(enc, "ende", nach, false);
+        rp.set_pipeline(&self.p_ende);
+        rp.set_bind_group(0, &bg, &[]);
+        rp.draw(0..3, 0..1);
+        if let Some((werte, zahl)) = &self.faellt {
+            self.queue.write_buffer(&self.u_zeit, 0, bytemuck::bytes_of(werte));
+            let bg = self.dev.create_bind_group(&BindGroupDescriptor {
+                label: Some("zeit"),
+                layout: &self.bgl_zeit,
+                entries: &[BindGroupEntry { binding: 0, resource: self.u_zeit.as_entire_binding() }, BindGroupEntry { binding: 1, resource: BindingResource::TextureView(&z.szene.sicht) }],
+            });
+            rp.set_pipeline(&self.p_zeit);
             rp.set_bind_group(0, &bg, &[]);
-            rp.draw(0..3, 0..1);
+            rp.draw(0..4, 0..*zahl);
         }
-        self.rauch_bild = takt;
-        vorher.push(enc.finish());
-        self.queue.submit(vorher);
-        for r in &mut self.egui {
-            for id in &a.delta.free {
-                r.free_texture(id);
-            }
-        }
+    }
+    /// Nur was faellt, ist weiter: Alles andere bleibt, wie es zuletzt gezeichnet wurde
+    pub fn nur_zeit(&mut self, nach: &TextureView, zeit: f32) {
+        let Some((werte, _)) = &mut self.faellt else { return };
+        werte.zeit = zeit;
+        let mut enc = self.dev.create_command_encoder(&CommandEncoderDescriptor { label: Some("zeit") });
+        self.ende(&mut enc, nach);
+        self.queue.submit([enc.finish()]);
+    }
+    /// Faellt gerade etwas, und passt das letzte Bild noch zu dieser Groesse?
+    pub fn faellt(&self, w: u32, h: u32) -> bool {
+        self.faellt.is_some() && self.ziel.as_ref().is_some_and(|z| (z.w, z.h) == (w, h))
     }
 
     /// Nur neue Schriftzeichen uebernehmen, wenn gerade nichts angezeigt werden kann.
@@ -633,16 +734,25 @@ fn beginne<'e>(enc: &'e mut CommandEncoder, name: &str, nach: &TextureView, lade
     })
 }
 
+#[derive(Clone, Copy, PartialEq)]
+enum Punkte {
+    /// Ein Dreieck ueber das ganze Bild
+    Vollbild,
+    /// Je `Form` ein Rechteck
+    Formen,
+    /// Rechtecke, die der Shader selbst ausrechnet
+    Ecken,
+}
 #[allow(clippy::too_many_arguments)]
-fn bauen(dev: &Device, name: &str, m: &ShaderModule, bgl: &BindGroupLayout, fs: &str, fmt: TextureFormat, blend: Option<BlendState>, formen: bool) -> RenderPipeline {
+fn bauen(dev: &Device, name: &str, m: &ShaderModule, bgl: &BindGroupLayout, fs: &str, fmt: TextureFormat, blend: Option<BlendState>, punkte: Punkte) -> RenderPipeline {
     let lay = dev.create_pipeline_layout(&PipelineLayoutDescriptor { label: Some(name), bind_group_layouts: &[Some(bgl)], immediate_size: 0 });
     let attrs = vertex_attr_array![0 => Float32x4, 1 => Float32x4, 2 => Float32x4, 3 => Float32x4, 4 => Float32x4, 5 => Float32x4, 6 => Float32x4];
     let puffer = [Some(VertexBufferLayout { array_stride: std::mem::size_of::<Form>() as u64, step_mode: VertexStepMode::Instance, attributes: &attrs })];
     dev.create_render_pipeline(&RenderPipelineDescriptor {
         label: Some(name),
         layout: Some(&lay),
-        vertex: VertexState { module: m, entry_point: Some("vs"), compilation_options: Default::default(), buffers: if formen { &puffer } else { &[] } },
-        primitive: PrimitiveState { topology: if formen { PrimitiveTopology::TriangleStrip } else { PrimitiveTopology::TriangleList }, ..Default::default() },
+        vertex: VertexState { module: m, entry_point: Some("vs"), compilation_options: Default::default(), buffers: if punkte == Punkte::Formen { &puffer } else { &[] } },
+        primitive: PrimitiveState { topology: if punkte == Punkte::Vollbild { PrimitiveTopology::TriangleList } else { PrimitiveTopology::TriangleStrip }, ..Default::default() },
         depth_stencil: None,
         multisample: MultisampleState::default(),
         fragment: Some(FragmentState {

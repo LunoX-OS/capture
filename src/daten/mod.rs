@@ -5,6 +5,7 @@ pub mod exe;
 pub mod fassung;
 pub mod gemeinsam;
 pub mod griff;
+pub mod neuigkeit;
 pub mod sammlung;
 pub mod steckbrief;
 
@@ -20,8 +21,8 @@ pub struct Orte {
     pub deck: PathBuf,
 }
 impl Orte {
-    pub fn neu(ordner: Option<&Path>) -> Self {
-        let daten = crate::einstellungen::datenordner(ordner);
-        Self { gemeinsam: gemeinsam::ordner(ordner).unwrap_or_else(|| daten.join("Lunox")), deck: daten.with_file_name("Lunox-PC"), daten }
+    pub fn neu(ordner: Option<&Path>) -> Option<Self> {
+        let daten = crate::einstellungen::datenordner(ordner)?;
+        Some(Self { gemeinsam: gemeinsam::ordner(ordner).unwrap_or_else(|| daten.join("Lunox")), deck: daten.with_file_name("Lunox-PC"), daten })
     }
 }

@@ -109,7 +109,8 @@ fn malen(g: &mut Grafik, ctx: &egui::Context, app: &mut App, oben: Vec<egui::epa
         farbton: w_.farbton,
         schein: w_.schein,
         roehre_kraft: w_.roehre,
-        still: app.still(),
+        polar: app.polar_werte(40.0 + t as f32 * app.fall_tempo()),
+        still: app.ruht(),
     };
     g.als_bild(w, h, &a)
 }

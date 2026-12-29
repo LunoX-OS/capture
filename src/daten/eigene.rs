@@ -19,13 +19,24 @@ pub struct Eigene {
     pub maximiert: bool,
     /// Die Einfuehrung war schon zu sehen
     pub begruesst: bool,
+    /// „Polarlicht“ kam schon einmal von selbst: beim eigenen Look, beim gemeinsamen
+    pub look_neu: [bool; 2],
+    /// Faellt der Schnee? Von Haus aus liegt er nur da, dann gibt es in Ruhe nichts zu zeichnen
+    pub bewegt: bool,
+    /// Einmal am Tag bei GitHub nach einer neuen Version sehen
+    pub nachsehen: bool,
+    /// Wann zuletzt gefragt, in Sekunden seit 1970, und wann zuletzt eine Antwort kam (0: noch nie)
+    pub nachgesehen: i64,
+    pub geantwortet: i64,
+    /// Baudatum der Version aus der Antwort
+    pub neueste: u64,
     /// Felder einer neueren Fassung bleiben stehen
     #[serde(flatten)]
     rest: Felder,
 }
 impl Default for Eigene {
     fn default() -> Self {
-        Self { aussehen: Felder::new(), klang: 0.0, laut: 80.0, breite: 0.0, hoehe: 0.0, maximiert: false, begruesst: false, rest: Felder::new() }
+        Self { aussehen: Felder::new(), klang: 0.0, laut: 80.0, breite: 0.0, hoehe: 0.0, maximiert: false, begruesst: false, look_neu: [false; 2], bewegt: false, nachsehen: true, nachgesehen: 0, geantwortet: 0, neueste: 0, rest: Felder::new() }
     }
 }
 /// Der zweite Wert: Die Datei ist da, aber nicht zu lesen. Dann wird sie auch nicht ueberschrieben

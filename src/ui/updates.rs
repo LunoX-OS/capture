@@ -15,6 +15,9 @@ pub(super) struct Arbeit {
     pub neu: Option<Neu>,
     gesehen: Option<f64>,
     laeuft: Option<Receiver<Result<(), String>>>,
+    /// Mit dem Setup installiert: Nur dann geht es um Versionen im Netz
+    pub installiert: bool,
+    frage: Option<Receiver<Option<u64>>>,
 }
 impl Arbeit {
     /// Beim Beenden: Geht die neue Fassung doch nicht auf, muss die alte noch an ihren Platz zurueck
@@ -46,10 +49,41 @@ impl App {
         }
         if self.arbeit.laeuft.is_some() {
             self.bew.unruhig = true;
-        } else if !self.stumm && self.arbeit.gesehen.is_none_or(|g| self.zeit - g > 5.0) {
+        } else if self.arbeit.gesehen.is_none_or(|g| self.zeit - g > 5.0) {
             self.arbeit.gesehen = Some(self.zeit);
-            self.arbeit.neu = std::env::current_exe().ok().and_then(|e| suchen(&e));
+            let Ok(exe) = std::env::current_exe() else { return };
+            self.arbeit.installiert = neuigkeit::installiert(&exe);
+            if !self.stumm {
+                self.arbeit.neu = suchen(&exe);
+                self.netz_fragen();
+            }
         }
+        if let Some(antwort) = self.arbeit.frage.as_ref().and_then(|f| f.try_recv().ok()) {
+            self.arbeit.frage = None;
+            if let Some(bau) = antwort {
+                (self.eigene.neueste, self.eigene.geantwortet) = (bau, self.eigene.nachgesehen);
+            }
+        }
+    }
+    /// Beim Ausprobieren nie, und auch nicht, wenn sich die Zeit der Frage nicht merken laesst
+    fn netz_fragen(&mut self) {
+        let jetzt = SystemTime::now().duration_since(SystemTime::UNIX_EPOCH).map_or(0, |d| d.as_secs() as i64);
+        if !self.arbeit.installiert || !self.eigene.nachsehen || self.eigene_fest || dienst::ist_probe() || !neuigkeit::faellig(self.eigene.nachgesehen, jetzt) {
+            return;
+        }
+        self.eigene.nachgesehen = jetzt;
+        self.sichern();
+        let (tx, rx) = channel();
+        self.arbeit.frage = Some(rx);
+        let w = self.wecken.clone();
+        std::thread::spawn(move || {
+            let _ = tx.send(neuigkeit::fragen());
+            w();
+        });
+    }
+    /// Baudatum einer neueren Version auf der Download-Seite. Einmal bekannt, bleibt sie es, auch ohne weiteres Nachsehen
+    pub(super) fn im_netz(&self) -> Option<u64> {
+        Some(self.eigene.neueste).filter(|n| self.arbeit.installiert && *n > fassung::eigene())
     }
     /// Einspielen und neu starten. Dieses Fenster geht erst zu, wenn das neue steht
     fn erneuern(&mut self) {
@@ -99,8 +133,8 @@ impl App {
         self.z.mittig(c.x, c.y + 86.0, "Lunox Capture", stil(19.0, 660.0, t1()));
         self.z.mittig(c.x, c.y + 110.0, &format!("Stand {}", exe::wann(fassung::eigene())), stil(13.0, 440.0, t3()));
         let y = c.y + 162.0;
-        match self.arbeit.neu.clone() {
-            Some(n) => {
+        match (self.arbeit.neu.clone(), self.im_netz()) {
+            (Some(n), _) => {
                 self.z.mittig(c.x, y, "Es gibt eine neue Fassung", stil(15.0, 620.0, t1()));
                 self.z.mittig(c.x, y + 22.0, &format!("vom {}", exe::wann(n.bau)), stil(13.0, 440.0, t3()));
                 let an = self.arbeit.laeuft.is_some();
@@ -110,7 +144,24 @@ impl App {
                 }
                 self.z.text_in(pos2(c.x, y + 108.0), Align2::CENTER_TOP, "Deine Clips und alles, was du eingestellt hast, bleiben.", stil(12.5, 440.0, t3()), r.width() - 40.0, 2);
             }
-            None => {
+            (_, Some(n)) => {
+                let wann = exe::wann(n);
+                self.z.mittig(c.x, y, &format!("Neue Version vom {} da", wann.split(',').next().unwrap_or_default()), stil(15.0, 620.0, t1()));
+                let q = Rect::from_min_size(pos2(r.left() + 20.0, y + 28.0), vec2(r.width() - 40.0, 46.0));
+                if self.pille(ui, Id::unique("download"), q, None, "Zur Download-Seite", true, 15.0) && !self.stumm {
+                    griff::oeffnen(neuigkeit::SEITE.as_ref());
+                }
+                self.z.text_in(pos2(c.x, y + 90.0), Align2::CENTER_TOP, "Beende Capture vor dem Installieren ganz, auch neben der Uhr. Deine Clips und Einstellungen bleiben.", stil(12.5, 440.0, t3()), r.width() - 40.0, 3);
+            }
+            // Ob es die neueste ist, weiss nur, wer schon einmal eine Antwort hatte
+            _ if self.arbeit.installiert && self.eigene.geantwortet == 0 => {
+                let t = if self.eigene.nachsehen { "Einmal am Tag wird bei GitHub nach einer neuen Version gesehen." } else { "Von selbst wird nicht nach neuen Versionen gesehen." };
+                self.z.text_in(pos2(c.x, y - 8.0), Align2::CENTER_TOP, t, stil(13.0, 480.0, t3()), r.width() - 40.0, 2);
+            }
+            _ => {
+                if let Some(t) = chrono::DateTime::from_timestamp(self.eigene.geantwortet, 0).filter(|_| self.arbeit.installiert) {
+                    self.z.mittig(c.x, y + 24.0, &t.with_timezone(&chrono::Local).format("Nachgesehen am %d.%m.%Y").to_string(), stil(13.0, 440.0, t3()));
+                }
                 self.z.symbol("haken", pos2(c.x - 74.0, y), 16.0, gut());
                 self.z.links(c.x - 58.0, y, "Auf dem neuesten Stand", stil(14.0, 560.0, t2()));
             }

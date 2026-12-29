@@ -1,6 +1,6 @@
 //! Das Fenster: echter Windows-Rahmen (Schatten, runde Ecken, Einrasten), aber eigene Kopfzeile.
 //! Gezeichnet wird nur, wenn es etwas zu sehen gibt: im Takt des Bildschirms, solange sich etwas bewegt,
-//! sonst 30-mal je Sekunde fuer den Hintergrund, verdeckt oder verkleinert gar nicht.
+//! sonst 30-mal je Sekunde fuer den Hintergrund (der von „Polarlicht“ steht), verdeckt oder verkleinert gar nicht.
 
 use crate::daten::Orte;
 use crate::gpu::{Auftrag, Grafik};
@@ -15,6 +15,7 @@ use windows::core::HSTRING;
 use windows::Win32::Foundation::{GetLastError, ERROR_ALREADY_EXISTS, HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
 use windows::Win32::Graphics::Dwm::{DwmGetWindowAttribute, DwmSetWindowAttribute, DWMWA_CLOAKED, DWMWA_USE_IMMERSIVE_DARK_MODE};
 use windows::Win32::Graphics::Gdi::ScreenToClient;
+use windows::Win32::System::Power::{GetSystemPowerStatus, SYSTEM_POWER_STATUS};
 use windows::Win32::System::Threading::CreateMutexW;
 use windows::Win32::UI::HiDpi::{GetDpiForWindow, GetSystemMetricsForDpi};
 use windows::Win32::UI::Shell::SetCurrentProcessExplicitAppUserModelID;
@@ -64,6 +65,10 @@ struct Programm {
     zuletzt: Instant,
     /// Zeit des bewegten Hintergrunds, laeuft nur, solange man ihn sieht
     hg_zeit: f64,
+    /// Uhr fuer Schnee und Laub, steht mit ihnen, und wann sie zuletzt weiterging
+    fall: (f64, Instant),
+    /// Der PC laeuft vom Akku, oder ein Spiel ist vorne: Dann faellt nichts
+    schonen: bool,
     sichtbar: bool,
     geprueft: Instant,
     /// Letzte Maus- oder Tastenregung (oder das Oeffnen)
@@ -118,6 +123,8 @@ pub fn laufen(s: Schalter) -> Result<(), String> {
         start: n,
         zuletzt: n,
         hg_zeit: 40.0,
+        fall: (40.0, n),
+        schonen: false,
         sichtbar: true,
         geprueft: n,
         regung: n,
@@ -174,7 +181,6 @@ impl Programm {
             .with_min_inner_size(KLEINSTES)
             .with_visible(false)
             .with_active(!self.ruhig)
-            .with_maximized(e.maximiert && !self.ruhig)
             .with_window_icon(symbol(32))
             .with_taskbar_icon(symbol(256))
             .with_theme(Some(winit::window::Theme::Dark));
@@ -188,6 +194,10 @@ impl Programm {
         };
         TEST.set(self.ruhig);
         kopf_einrichten(hwnd);
+        // Erst jetzt: Sonst merkt sich Windows zum Wiederherstellen noch die Hoehe mit Titelzeile, und es waechst bei jedem Start
+        if self.app.eigene.maximiert && !self.ruhig {
+            f.set_maximized(true);
+        }
         let (grafik, flaeche) = Grafik::neu(Some(f.clone().into()))?;
         let flaeche = flaeche.ok_or("Keine Anzeige")?;
         let s = f.inner_size();
@@ -214,8 +224,28 @@ impl Programm {
         self.regung.elapsed().as_secs_f32() < 3.0
     }
 
+    /// 0, wenn gerade nichts fallen soll
+    fn fall_tempo(&self) -> f64 {
+        if self.schonen { 0.0 } else { self.app.fall_tempo() as f64 }
+    }
+    fn fall_weiter(&mut self, jetzt: Instant) {
+        self.fall = (self.fall.0 + (jetzt - self.fall.1).as_secs_f64().min(0.1) * self.fall_tempo(), jetzt);
+    }
+    /// Nur was vor dem stehenden Bild faellt, einen Schritt weiter
+    fn fall_bild(&mut self, jetzt: Instant) {
+        self.fall_weiter(jetzt);
+        let Some(o) = &mut self.offen else { return };
+        use wgpu::CurrentSurfaceTexture as T;
+        // Passt die Flaeche nicht mehr, richtet das naechste ganze Bild sie neu ein
+        if let T::Success(f) | T::Suboptimal(f) = o.flaeche.get_current_texture() {
+            o.grafik.nur_zeit(&f.texture.create_view(&Default::default()), self.fall.0 as f32);
+            o.grafik.queue.present(f);
+        }
+    }
+
     fn bild(&mut self, el: &ActiveEventLoop) {
         let nah = self.nah();
+        self.fall_weiter(Instant::now());
         let Some(o) = &mut self.offen else { return };
         if o.grafik.weg.load(std::sync::atomic::Ordering::SeqCst) {
             // Einmal von vorn. Passiert es gleich nach dem Start wieder, hilft das nicht
@@ -241,7 +271,8 @@ impl Programm {
             o.flaeche.configure(&o.grafik.dev, &o.werte);
         }
         let ppp = o.fenster.scale_factor() as f32;
-        self.app.maximiert = o.fenster.is_maximized();
+        // Maximiert ein anderes Programm das Fenster, weiss winit es einen Moment zu spaet, und die volle Groesse wuerde gemerkt
+        self.app.maximiert = unsafe { IsZoomed(o.hwnd) }.as_bool();
         self.app.vollbild = o.fenster.fullscreen().is_some();
         // Das Vollbild ist nur fuer jetzt: Beim naechsten Start gilt wieder das Fenster von davor
         let merken = o.gezeigt && !self.app.vollbild;
@@ -308,7 +339,8 @@ impl Programm {
             farbton: wirkung.farbton,
             schein: wirkung.schein,
             roehre_kraft: wirkung.roehre,
-            still: self.app.still(),
+            polar: self.app.polar_werte(self.fall.0 as f32),
+            still: self.app.ruht(),
         };
         match ziel {
             Some(f) => {
@@ -399,6 +431,7 @@ impl ApplicationHandler<Neu> for Programm {
                 self.regung = n;
                 self.app.sichtbar_setzen(s);
             }
+            self.schonen = self.app.fall_tempo() > 0.0 && (vom_akku() || self.app.spiel_vorne());
         }
         if !self.sichtbar {
             el.set_control_flow(ControlFlow::WaitUntil(n + Duration::from_millis(450)));
@@ -410,20 +443,33 @@ impl ApplicationHandler<Neu> for Programm {
             (true, true) => Duration::ZERO,
             (true, false) => Duration::from_micros(16_000),
             // Ohne Bewegung gibt es zwischendurch nichts zu zeichnen. Ein laufender Clip meldet jedes Bild selbst
-            _ if self.app.still() => Duration::from_millis(500),
+            _ if self.app.ruht() => Duration::from_millis(500),
             _ => Duration::from_micros(33_000),
         };
-        let naechstes = self.zuletzt + pause;
+        let mut naechstes = self.zuletzt + pause;
         if n >= naechstes {
             o.fenster.request_redraw();
             // Minimiert kommt die Aufforderung zum Zeichnen nie an: trotzdem bald wieder nachsehen
             el.set_control_flow(ControlFlow::WaitUntil(n + Duration::from_millis(450)));
-        } else {
-            el.set_control_flow(ControlFlow::WaitUntil(naechstes));
+            return;
         }
+        // Dazwischen hoechstens 20-mal je Sekunde nur das, was faellt
+        if self.fall_tempo() > 0.0 && o.gezeigt && o.grafik.faellt(o.werte.width, o.werte.height) {
+            const TAKT: Duration = Duration::from_millis(50);
+            if n >= self.fall.1 + TAKT {
+                self.fall_bild(n);
+            }
+            naechstes = naechstes.min(self.fall.1 + TAKT);
+        }
+        el.set_control_flow(ControlFlow::WaitUntil(naechstes));
     }
 }
 
+fn vom_akku() -> bool {
+    let mut s = SYSTEM_POWER_STATUS::default();
+    let _ = unsafe { GetSystemPowerStatus(&mut s) };
+    s.ACLineStatus == 0
+}
 /// Ist wenigstens ein Stueck des Fensters zu sehen?
 fn zu_sehen(h: HWND) -> bool {
     unsafe {

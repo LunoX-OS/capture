@@ -37,7 +37,7 @@ impl App {
         let m = self.z.mit(k, Vec2::ZERO);
         let (neu, links) = self.auswahl(ui, "reiter", r.right() - 16.0, y, &REITER, self.seite.reiter);
         if links > r.left() + 150.0 {
-            self.z.links(r.left() + 20.0, y, "Einstellungen", stil(21.0, 660.0, t1()));
+            self.z.links(r.left() + 20.0, y, "Einstellungen", stil(21.0, 660.0, kopf()));
         }
         self.z.linie(pos2(r.left() + 14.0, r.top() + 62.0), pos2(r.right() - 14.0, r.top() + 62.0), 1.0, fein(0.08));
         self.z.zurueck(m);
@@ -80,7 +80,7 @@ impl App {
         self.roll.insert(id.with("hoch"), y - anfang + 16.0);
     }
     fn s_titel(&mut self, feld: Rect, y: &mut f32, text: &str) {
-        self.z.links(feld.left() + 8.0, *y + 30.0, text, stil(15.0, 640.0, t1()));
+        self.z.links(feld.left() + 8.0, *y + 30.0, text, stil(15.0, 640.0, kopf()));
         *y += 50.0;
     }
     fn s_zeile(&mut self, feld: Rect, y: &mut f32, name: &str, satz: &str) -> Rect {
@@ -194,7 +194,7 @@ impl App {
             let q = Rect::from_min_size(pos2(feld.left(), *y), vec2(feld.width(), 62.0));
             self.posten(q, name, "");
             *y += 62.0;
-            self.z.text_in(pos2(q.left() + 8.0, q.center().y + 18.0), Align2::LEFT_CENTER, &satz, stil(12.0, 440.0, if belegt || einwand.is_some() { glut() } else { t3() }), q.width() * 0.6, 1);
+            self.z.text_in(pos2(q.left() + 8.0, q.center().y + 18.0), Align2::LEFT_CENTER, &satz, stil(12.0, 440.0, if belegt || einwand.is_some() { wichtig() } else { t3() }), q.width() * 0.6, 1);
             let m = q.center().y;
             let knopf = Rect::from_min_size(pos2(q.right() - 104.0, m - 17.0), vec2(100.0, 34.0));
             if self.pille(ui, Id::unique(("kuerzel", i)), knopf, None, if nimmt { "Abbrechen" } else { "Ändern" }, nimmt, 13.0) {
@@ -210,7 +210,7 @@ impl App {
             let x = knopf.left() - 16.0;
             if nimmt {
                 let an = if self.still() { 1.0 } else { (self.zeit * 5.0).sin() as f32 * 0.2 + 0.8 };
-                self.z.rechts(x, m, "Drück jetzt die Tasten …", stil(14.0, 580.0, mit(glut(), an)));
+                self.z.rechts(x, m, "Drück jetzt die Tasten …", stil(14.0, 580.0, mit(wichtig(), an)));
             } else if jetzt.is_empty() {
                 self.z.rechts(x, m, "Aus", stil(14.0, 520.0, t3()));
             } else {
@@ -233,6 +233,11 @@ impl App {
         self.s_schalter(ui, feld, y, "Ton nach dem Speichern", "Leise, damit du es im Spiel hörst", &mut e.klang);
         let q = self.s_zeile(feld, y, "Tastenklänge im Fenster", "Ein leises Klicken bei jedem Knopf. 0 ist aus.");
         self.eigene.klang = self.regler(ui, Id::unique("klang"), q, 0.0, 100.0, self.eigene.klang, 0.0).round();
+        if self.arbeit.installiert {
+            let mut an = self.eigene.nachsehen;
+            self.s_schalter(ui, feld, y, "Von selbst nach neuen Versionen sehen", "Fragt höchstens einmal am Tag bei GitHub, sonst geht nichts ins Netz", &mut an);
+            self.eigene.nachsehen = an;
+        }
         let q = self.s_zeile(feld, y, "Einführung", "Die wichtigsten Tasten und was man wissen sollte");
         let k = Rect::from_min_size(pos2(q.right() - 104.0, q.center().y - 17.0), vec2(100.0, 34.0));
         if self.pille(ui, Id::unique("einfuehrung"), k, None, "Ansehen", false, 13.0) {
@@ -304,7 +309,7 @@ impl App {
         }
     }
     pub(super) fn tafelkopf(&mut self, r: Rect, titel: &str) {
-        self.z.links(r.left() + 20.0, r.top() + 32.0, titel, stil(17.0, 640.0, t1()));
+        self.z.links(r.left() + 20.0, r.top() + 32.0, titel, stil(17.0, 640.0, kopf()));
         self.z.linie(pos2(r.left() + 14.0, r.top() + 62.0), pos2(r.right() - 14.0, r.top() + 62.0), 1.0, fein(0.08));
     }
     fn clip_rechnung(&mut self, r: Rect, t0: f64) {

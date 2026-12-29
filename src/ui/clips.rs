@@ -194,7 +194,7 @@ impl App {
     }
     /// Wie viele Bildpunkte die Vorschau hoechstens braucht
     pub(super) fn vorschau_px(&self) -> (u32, u32) {
-        let g = self.z.ctx.viewport_rect().size() - if self.schnitt.is_some() { vec2(LEISTE_B + EINZELN_B + 60.0, 320.0) } else { self.z.ctx.viewport_rect().size() - vec2(EINZELN_B - 32.0, 340.0) };
+        let g = self.z.ctx.viewport_rect().size() - if self.schnitt.is_some() { vec2(LEISTE_B + SCHNITT_B + 60.0, 320.0) } else { self.z.ctx.viewport_rect().size() - vec2(EINZELN_B - 32.0, 340.0) };
         ((g.x.max(120.0) * self.z.ppp) as u32, (g.y.max(120.0) * self.z.ppp) as u32)
     }
     pub(super) fn spieler_weg(&mut self) {
@@ -319,7 +319,7 @@ impl App {
             auftritt += 1;
             let m = self.z.mit(k, vec2(0.0, 16.0 * (1.0 - k)));
             match was {
-                Err(t) => _ = self.z.links(q.left() + 4.0, q.top() + 25.0, &t, stil(14.0, 600.0, t2())),
+                Err(t) => _ = self.z.links(q.left() + 4.0, q.top() + 25.0, &t, stil(14.0, 600.0, teile::zwischen())),
                 Ok(i) => self.karte(ui, &liste[i], q, nr),
             }
             self.z.zurueck(m);
@@ -414,7 +414,7 @@ impl App {
         } else {
             ("Noch keine Screenshots", "Drück", e.taste_bereich, "Dann ziehst du den Bereich, markierst oder verdeckst etwas, und er liegt hier.".into())
         };
-        self.z.mittig(c.x, c.y, titel, stil(21.0, 660.0, t1()));
+        self.z.mittig(c.x, c.y, titel, stil(21.0, 660.0, kopf()));
         let s = stil(14.5, 460.0, t2());
         if taste.is_empty() {
             self.z.mittig(c.x, c.y + 44.0, "Dafür ist gerade keine Taste eingestellt.", s);
@@ -464,7 +464,7 @@ impl App {
         if self.pille(ui, Id::unique("klein"), Rect::from_min_size(pos2(r.left() + 16.0, r.top() + 14.0), vec2(104.0, 36.0)), Some("zurueck"), "Zurück", false, 13.5) || ui.input(|i| i.key_pressed(egui::Key::Escape) && !self.schrieb) {
             self.regal.gross = false;
         }
-        self.z.text_in(pos2(r.left() + 138.0, r.top() + 32.0), Align2::LEFT_CENTER, &d.name, stil(16.0, 620.0, t1()), r.width() - 160.0, 1);
+        self.z.text_in(pos2(r.left() + 138.0, r.top() + 32.0), Align2::LEFT_CENTER, &d.name, stil(16.0, 620.0, kopf()), r.width() - 160.0, 1);
         let feld = Rect::from_min_max(pos2(r.left() + 16.0, r.top() + 66.0), pos2(r.right() - 16.0, r.bottom() - 16.0));
         let (klein, ..) = self.klein(&d);
         let voll = self.regal.voll.as_ref().filter(|v| v.0 == d.pfad).map(|v| (v.1.id(), v.1.size_vec2().x / v.1.size_vec2().y.max(1.0)));
@@ -523,7 +523,7 @@ impl App {
         y += 34.0;
         self.namenszeile(ui, &d, Rect::from_min_max(pos2(r.left() + 16.0, y - 17.0), pos2(r.right() - 16.0, y + 17.0)));
         y += 32.0;
-        let mut zeilen = vec![("Aufgenommen", format!("{}, {}", sammlung::tagname(d.zeit), sammlung::uhrzeit(d.zeit))), ("Größe", sammlung::groesse(d.bytes))];
+        let mut zeilen = vec![("Aufgenommen", sammlung::wann(d.zeit)), ("Größe", sammlung::groesse(d.bytes))];
         if groesse.0 > 0 {
             zeilen.push(("Bild", format!("{} × {}", groesse.0, groesse.1)));
         }
@@ -546,7 +546,7 @@ impl App {
             if loescht { self.loeschen(&d) } else { self.regal.weg = Some((d.pfad.clone(), self.zeit + 4.0)) }
         }
         let gross = Rect::from_min_size(pos2(l, u - 40.0 - 10.0 - 40.0 - 10.0 - 46.0), vec2(b, 46.0));
-        if self.pille(ui, Id::unique("kopieren"), Rect::from_min_size(pos2(l, u - 90.0), vec2(b, 40.0)), Some("kopieren"), "Kopieren, zum Einfügen in Discord", false, 13.5) && !self.stumm {
+        if self.pille(ui, Id::unique("kopieren"), Rect::from_min_size(pos2(l, u - 90.0), vec2(b, 40.0)), Some("kopieren"), "Kopieren für Discord", false, 13.5) && !self.stumm {
             match griff::kopieren(&d.pfad) {
                 Ok(()) => self.hinweisen("Kopiert. In Discord oder im Explorer mit Strg+V einfügen."),
                 Err(e) => self.hinweisen(&e),
@@ -573,7 +573,7 @@ impl App {
         }
         let t = self.taste(ui, id.with("stift"), q);
         self.z.flaeche(q, 11.0, fein(0.07 * t.an), fein(0.04 * t.an));
-        self.z.text_in(pos2(q.left() + 6.0, q.center().y), Align2::LEFT_CENTER, &d.name, stil(15.5, 640.0, t1()), q.width() - 40.0, 1);
+        self.z.text_in(pos2(q.left() + 6.0, q.center().y), Align2::LEFT_CENTER, &d.name, stil(15.5, 640.0, kopf()), q.width() - 40.0, 1);
         self.z.symbol("stift", pos2(q.right() - 16.0, q.center().y), 16.0, misch(t3(), t1(), t.an));
         if t.klick {
             self.regal.name = Some((d.pfad.clone(), d.name.clone()));

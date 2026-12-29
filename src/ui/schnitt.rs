@@ -120,7 +120,7 @@ impl App {
         let q = Rect::from_min_size(pos2(r.left() + 16.0, r.top() + 14.0), vec2(if fragt { 150.0 } else { 104.0 }, 36.0));
         let mut zurueck = self.pille(ui, Id::unique("schnitt-zurueck"), q, Some("zurueck"), if fragt { "Verwerfen?" } else { "Zurück" }, fragt, 13.5);
         zurueck |= !self.schrieb && ui.input(|i| i.key_pressed(egui::Key::Escape));
-        self.z.text_in(pos2(q.right() + 18.0, r.top() + 32.0), Align2::LEFT_CENTER, &name, stil(16.0, 620.0, t1()), r.right() - 150.0 - q.right(), 1);
+        self.z.text_in(pos2(q.right() + 18.0, r.top() + 32.0), Align2::LEFT_CENTER, &name, stil(16.0, 620.0, kopf()), r.right() - 150.0 - q.right(), 1);
         let kann = self.schnitt.as_ref().is_some_and(|s| !s.davor.is_empty());
         let m2 = self.z.mit(if kann { 1.0 } else { 0.4 }, Vec2::ZERO);
         let mut rueck = self.rund(ui, Id::unique("schnitt-rueck"), pos2(r.right() - 34.0, r.top() + 32.0), 36.0, "rueck", false);
@@ -469,7 +469,7 @@ impl App {
         self.tot |= gibt_aus;
         let m2 = self.z.mit(if gibt_aus { 0.45 } else { 1.0 }, Vec2::ZERO);
         let (l, re) = (r.left() + 20.0, r.right() - 20.0);
-        let titel = |a: &mut Self, y: f32, t: &str| _ = a.z.links(l, y, t, stil(15.0, 640.0, t1()));
+        let titel = |a: &mut Self, y: f32, t: &str| _ = a.z.links(l, y, t, stil(15.0, 640.0, kopf()));
 
         // Format: drei Karten mit der Form darauf
         titel(self, r.top() + 28.0, "Format");
@@ -481,7 +481,7 @@ impl App {
             let k = self.bew.weich(id.with("wahl"), p.form == f, 0.2);
             self.kasten(q, t.an, k);
             let c = pos2(q.center().x, q.top() + 38.0);
-            let farbe = misch(misch(t3(), t1(), t.an), glut(), k);
+            let farbe = misch(misch(t3(), t1(), t.an), funke(), k);
             let g = if f == Form::Original { vec2(58.0, 33.0) } else { vec2(27.0, 48.0) };
             let e = Rect::from_center_size(c, g);
             self.z.rahmen(e, 4.0, 1.8, farbe);

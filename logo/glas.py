@@ -46,13 +46,15 @@ def koerper(rot,weiss,k=.10,misch=.075,rund=.075,hell=False,mehrrot=0.0,ausgleic
     glanz=np.clip(1-np.abs(innen-rund*.55)/(rund*.28),0,1)*np.clip(-(nx*.6+ny*.8),0,1)*np.clip(.25-y,0,1)*.7
     f=f+glanz[...,None]
     return np.clip(f,0,1),a,w[...,0]
-def kachel(rot,weiss,**kw):
-    f,a,w=koerper(rot,weiss,**kw); r=.44
+def kachel(rot,weiss,**kw):   # Polarlicht, Stufe 2: dunkles Petrol, unten Mint
+    f,a,w=koerper(rot,weiss,**kw); r=.44; oben,unten=np.array([12,60,71])/255,np.array([2,26,32])/255; mint,kante=np.array([126,233,201])/255,np.array([189,243,225])/255
     q=np.hypot(np.maximum(np.abs(x)-.94+r,0),np.maximum(np.abs(y)-.94+r,0))-r+np.minimum(np.maximum(np.abs(x),np.abs(y))-.94+r,0)
-    b=np.array([.115,.105,.115])*(1-np.clip((y+1)/1.5,0,1))[...,None]+np.array([.035,.022,.028]); b=b+np.exp(-((x/.8)**2+((y-1.02)/.55)**2))[...,None]*np.array([.36,.02,.06])
-    schein=gf(a*w,N*.045)*.85+gf(a*w,N*.014)*.45; b=b+schein[...,None]*np.array([.95,.10,.17])*.62+gf(a*(1-w),N*.03)[...,None]*.10
+    t=np.clip((y+.94)/1.5,0,1)[...,None]; t=t*t*(3-2*t); b=oben*(1-t)+unten*t
+    s=(np.exp(-((x/.8)**2+((y-1.04)/.50)**2))*.40)[...,None]; b=b*(1-s)+mint*np.array([.28,.78,.80])*s
+    # roter Schein: ueberblenden statt addieren, sonst wird Rot auf Petrol grau-lila
+    g=np.clip((gf(a*w,N*.045)*.85+gf(a*w,N*.014)*.45)*.62,0,1)[...,None]; b=b*(1-g)+np.array([.86,.05,.11])*g+gf(a*(1-w),N*.03)[...,None]*.08
     b=b*(1-gf(np.roll(a,int(N*.012),0),N*.01)[...,None]*.35)
-    rand=np.clip(1-np.abs(q+.006)/.0065,0,1); b=b+rand[...,None]*(np.array([.62,.60,.62])*np.clip(.75-y,.1,1.4)[...,None]*.55+np.array([.7,.05,.1])*np.clip(y,0,1)[...,None])
+    rand=np.clip(1-np.abs(q+.006)/.0065,0,1)[...,None]; b=b+rand*(kante*(np.clip(.75-y,.1,1.4)*.42)[...,None]+mint*(np.clip(y,0,1)*.75)[...,None])
     o=b*(1-a[...,None])+f*a[...,None]; m=np.clip(.5-q*N/2/1.2,0,1)
     return Image.fromarray((np.dstack([np.clip(o,0,1),m])*255).astype('uint8'),'RGBA')
 def frei(rot,weiss,hell=False,**kw):

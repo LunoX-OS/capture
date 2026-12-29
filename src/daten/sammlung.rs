@@ -111,6 +111,13 @@ pub fn tagname(t: SystemTime) -> String {
 pub fn uhrzeit(t: SystemTime) -> String {
     tag(t).format("%H:%M").to_string()
 }
+/// Fuer schmale Stellen: „Heute, 16:08“, „15.12.2026, 16:08“
+pub fn wann(t: SystemTime) -> String {
+    let lang = tagname(t);
+    // Nur ausgeschriebene Tage haben ein Komma
+    let kurz = if lang.contains(',') { tag(t).format("%d.%m.%Y").to_string() } else { lang };
+    format!("{kurz}, {}", uhrzeit(t))
+}
 /// „14,2 MB“
 pub fn groesse(b: u64) -> String {
     let f = b as f64;
@@ -145,6 +152,8 @@ mod tests {
         assert_eq!((groesse(14_230_000), groesse(940), groesse(2_500_000_000)), ("14,2 MB".into(), "1 KB".into(), "2,5 GB".into()));
         assert_eq!((dauer(7.4), dauer(750.0), dauer(3723.0)), ("0:07".into(), "12:30".into(), "1:02:03".into()));
         assert_eq!(tagname(SystemTime::now()), "Heute");
+        assert!(wann(SystemTime::now()).starts_with("Heute, "));
+        assert_eq!(wann(SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(43_200)).len(), "01.01.1970, 13:00".len());
     }
     #[test]
     fn halbe_dateien_fehlen() {

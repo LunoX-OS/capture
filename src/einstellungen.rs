@@ -81,12 +81,9 @@ fn videos(v: PathBuf, profil: Option<PathBuf>) -> PathBuf {
         _ => v,
     }
 }
-/// Hier liegen die Einstellungen. `--ordner` legt sie zum Ausprobieren woanders hin.
-pub fn datenordner(ordner: Option<&Path>) -> PathBuf {
-    match ordner {
-        Some(o) => o.join(KENNUNG),
-        None => bekannt(&FOLDERID_RoamingAppData).unwrap_or_default().join(KENNUNG),
-    }
+/// Hier liegen die Einstellungen. `--ordner` legt sie zum Ausprobieren woanders hin. None: Windows nennt keinen Ordner dafuer
+pub fn datenordner(ordner: Option<&Path>) -> Option<PathBuf> {
+    ordner.map(Path::to_path_buf).or_else(|| bekannt(&FOLDERID_RoamingAppData)).map(|o| o.join(KENNUNG))
 }
 /// Beim Ausprobieren liegen auch Clips und Screenshots im eigenen Ordner, nicht bei den echten
 static ABLAGE: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
@@ -132,7 +129,7 @@ impl Einstellungen {
         if !self.ordner.trim().is_empty() {
             return self.ordner.trim().replace('/', "\\").into();
         }
-        ABLAGE.get().cloned().unwrap_or_else(|| videos(bekannt(&FOLDERID_Videos).unwrap_or_default(), bekannt(&FOLDERID_Profile)).join(NAME))
+        ABLAGE.get().cloned().unwrap_or_else(|| videos(bekannt(&FOLDERID_Videos).or_else(|| bekannt(&FOLDERID_Profile).map(|p| p.join("Videos"))).unwrap_or_default(), bekannt(&FOLDERID_Profile)).join(NAME))
     }
     pub fn clips(&self) -> PathBuf {
         self.ablage().join("Clips")

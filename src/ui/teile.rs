@@ -7,6 +7,23 @@ pub(super) fn zwischen() -> Farbe {
     if crate::palette::polar() { kopf() } else { t2() }
 }
 
+/// So lange steht eine Rueckfrage da
+pub(super) const RUECKFRAGE: f64 = 4.0;
+/// Wo der Zeiger gerade zugreift. Fallen Druecken und Loslassen in dasselbe Bild, ist nichts mehr gehalten, es zaehlt trotzdem
+pub(super) fn zugriff(ui: &egui::Ui, a: &egui::Response) -> Option<Pos2> {
+    a.interact_pointer_pos().filter(|_| a.is_pointer_button_down_on() || a.clicked() && ui.input(|i| i.pointer.any_pressed()))
+}
+/// Die Rueckfrage liegt auf dem Knopf, der sie ausloest: Erst nach 0,6 s zaehlt sie, sonst bestaetigt ein Doppelklick gleich mit
+pub(super) fn bestaetigt(zeit: f64, bis: f64) -> bool {
+    zeit < bis && bis - zeit < RUECKFRAGE - 0.6
+}
+
+/// Stand eines Reglers in Prozent. Wer nur ganze Zahlen behaelt, verloere bei langsamem Ziehen jeden kleinen Schritt:
+/// Solange der gemerkte Stand zur Zahl passt, geht es von dort weiter
+fn genauer(rest: Option<(Id, f32)>, id: Id, wert: f32, von: f32, bis: f32) -> f32 {
+    rest.filter(|r| r.0 == id && (von + r.1 / 100.0 * (bis - von) - wert).abs() < 0.51).map_or((wert - von) / (bis - von) * 100.0, |r| r.1)
+}
+
 /// Zustand eines Bedienteils: Zeiger darueber, gedrueckt, geklickt
 #[derive(Clone, Copy, Default)]
 pub struct Taste {
@@ -193,9 +210,13 @@ impl App {
         let m = pos2(q.right() - 26.0, q.center().y);
         self.z.rechts(m.x - 34.0, m.y, &format!("{:.0}", wert), stil(14.0, 600.0, t1()));
         let prozent = |w: f32| (w - von) / (bis - von) * 100.0;
-        let alt = prozent(wert);
+        let alt = genauer(self.drehrest, id, wert, von, bis);
         let neu = self.dreh(ui, id, m, 42.0, alt, prozent(vor));
-        if neu == alt { wert } else { von + neu / 100.0 * (bis - von) }
+        if neu == alt {
+            return wert;
+        }
+        self.drehrest = Some((id, neu));
+        von + neu / 100.0 * (bis - von)
     }
     /// Drehknopf von 0 bis 100
     pub(super) fn dreh(&mut self, ui: &egui::Ui, k: Id, m: Pos2, dm: f32, alt: f32, vor: f32) -> f32 {
@@ -203,14 +224,16 @@ impl App {
         let flaeche = Rect::from_center_size(m, Vec2::splat(dm * 1.12)).translate(self.z.versatz).intersect(self.z.clip);
         if !self.tot && flaeche.is_positive() {
             let a = ui.interact(flaeche, k, Sense::click_and_drag());
-            nah = a.hovered() || a.dragged();
+            // `dragged` gilt erst nach 12 Punkten. Ein Klick allein macht hier nichts, also zaehlt jede Bewegung
+            let haelt = a.is_pointer_button_down_on();
+            nah = a.hovered() || haelt;
             if nah {
                 ui.ctx().set_cursor_icon(egui::CursorIcon::ResizeVertical);
             }
             if a.double_clicked() {
                 wert = vor;
-            } else if a.dragged() {
-                let d = a.drag_delta();
+            } else if haelt && !ui.input(|i| i.pointer.any_pressed()) {
+                let d = ui.input(|i| i.pointer.delta());
                 let fein = if ui.input(|i| i.modifiers.shift) { 0.12 } else { 0.5 };
                 wert = (wert + (d.x - d.y) * fein).clamp(0.0, 100.0);
             }
@@ -272,5 +295,61 @@ impl App {
     }
     pub(super) fn tastenbreite(&self, kuerzel: &str) -> f32 {
         kuerzel.split('+').filter(|t| !t.is_empty()).map(|t| (self.z.messen(t, stil(13.5, 620.0, t1())).x + 22.0).max(34.0) + 6.0).sum::<f32>() - 6.0
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn klick_mit_rutschender_maus() {
+        let o = std::env::temp_dir().join(format!("lunox-capture-rutscht-{}", std::process::id()));
+        let ctx = egui::Context::default();
+        let mut a = App::neu(ctx.clone(), Orte { daten: o.join("d"), gemeinsam: o.join("g"), deck: o.join("deck") }, Vec::new(), std::sync::Arc::new(|| {}), true);
+        let (mut zeit, mut wert) = (0.0, 50.0);
+        // Druecken, in kleinen Schritten ziehen, loslassen. Klicks auf die Taste und Stand des Reglers danach
+        let mut zug = |von: Pos2, um: Vec2| {
+            let knopf = |pos, pressed| egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed, modifiers: Default::default() };
+            let mut folge = vec![vec![], vec![egui::Event::PointerMoved(von)], vec![knopf(von, true)]];
+            folge.extend((1..=10).map(|i| vec![egui::Event::PointerMoved(von + um * (i as f32 / 10.0))]));
+            folge.extend([vec![knopf(von + um, false)], vec![]]);
+            let mut klicks = 0;
+            for events in folge {
+                zeit += 0.05;
+                let roh = egui::RawInput { screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(400.0, 200.0))), time: Some(zeit), focused: true, events, ..Default::default() };
+                let _ = ctx.run_ui(roh, |ui| {
+                    a.z.leeren(1.0);
+                    klicks += a.taste(ui, Id::unique("probe-taste"), Rect::from_min_size(pos2(10.0, 10.0), vec2(100.0, 40.0))).klick as u32;
+                    wert = a.dreh(ui, Id::unique("probe-regler"), pos2(250.0, 100.0), 42.0, wert, 30.0);
+                });
+            }
+            zeit += 1.0;
+            (klicks, wert.round())
+        };
+        assert_eq!(zug(pos2(50.0, 30.0), Vec2::ZERO), (1, 50.0));
+        assert_eq!(zug(pos2(50.0, 30.0), vec2(8.0, 0.0)), (1, 50.0));
+        // Weit weggezogen heisst: doch nicht
+        assert_eq!(zug(pos2(50.0, 30.0), vec2(0.0, 90.0)), (0, 50.0));
+        // Der Regler folgt vom ersten Punkt an
+        assert_eq!(zug(pos2(250.0, 100.0), vec2(0.0, -4.0)), (0, 52.0));
+        assert_eq!(zug(pos2(250.0, 100.0), vec2(0.0, 40.0)), (0, 32.0));
+    }
+    #[test]
+    fn langsam_ziehen_geht_auch_abwaerts() {
+        let (id, mut rest, mut wert) = (Id::unique("probe"), None, 50.0f32);
+        for _ in 0..20 {
+            let p = genauer(rest, id, wert, 0.0, 100.0) - 0.12;
+            (rest, wert) = (Some((id, p)), p.round());
+        }
+        assert_eq!(wert, 48.0);
+        // Von woanders umgestellt: Der Rest gilt nicht mehr
+        assert_eq!(genauer(rest, id, 80.0, 0.0, 100.0), 80.0);
+    }
+    #[test]
+    fn ein_doppelklick_bestaetigt_nichts() {
+        let bis = 10.0 + RUECKFRAGE;
+        assert!(!bestaetigt(10.0, bis) && !bestaetigt(10.5, bis));
+        assert!(bestaetigt(10.7, bis) && bestaetigt(13.9, bis));
+        assert!(!bestaetigt(14.0, bis) && !bestaetigt(10.0, -9.0));
     }
 }

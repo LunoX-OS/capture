@@ -307,6 +307,10 @@ impl Knips {
             _ => IDC_CROSS,
         }
     }
+    /// Nimmt ein Doppelklick hier das Bild? Auf der Leiste, an den Kanten und beim Malen sind es nur zwei schnelle Klicks
+    fn nimmt(&self) -> bool {
+        self.werkzeug == Werkzeug::Schnitt && self.bearbeitet() && self.wahl.is_some_and(|w| w.hat(self.maus)) && !self.leiste().is_some_and(|(r, ..)| r.hat(self.maus)) && !self.kanten().contains(&true)
+    }
     fn runter(&mut self) {
         let q = self.maus;
         if !self.bearbeitet() {
@@ -448,7 +452,8 @@ impl Knips {
             VK_ESCAPE => self.ende = Some(false),
             VK_RETURN => self.ende = Some(self.wahl.is_some() && self.bearbeitet()),
             VK_C | VK_S if strg && self.bearbeitet() => self.ende = Some(true),
-            VK_Z if strg => self.knopf(Knopf::Zurueck),
+            // Mitten im Ziehen verschoebe die Maus sonst die Form davor
+            VK_Z if strg && matches!(self.zug, Zug::Nein) => self.knopf(Knopf::Zurueck),
             VK_A if strg && !self.bearbeitet() => {
                 self.wahl = Some(self.schirm(self.maus).0);
                 self.leiste_seit = Some(Instant::now());
@@ -714,7 +719,7 @@ fn ablegen(ordner: &Path, png: &[u8]) -> Erg<PathBuf> {
     let z = dateiname(ordner, "Screenshot", "png");
     // Erst unter anderem Namen: Ist die Platte voll, bleibt kein halbes Bild liegen
     let halb = z.with_extension("teil.png");
-    std::fs::write(&halb, png).and_then(|_| std::fs::rename(&halb, &z)).map_err(|e| {
+    std::fs::write(&halb, png).and_then(|_| crate::aufnahme::datei::umziehen(&halb, &z)).map_err(|e| {
         let _ = std::fs::remove_file(&halb);
         e.to_string()
     })?;
@@ -724,7 +729,7 @@ fn waehlen(k: Knips) -> windows::core::Result<Option<Knips>> {
     unsafe {
         let i = GetModuleHandleW(None)?;
         let name = w!("LunoxCaptureKnips");
-        RegisterClassW(&WNDCLASSW { lpfnWndProc: Some(verfahren), hInstance: i.into(), lpszClassName: name, ..Default::default() });
+        RegisterClassW(&WNDCLASSW { style: CS_DBLCLKS, lpfnWndProc: Some(verfahren), hInstance: i.into(), lpszClassName: name, ..Default::default() });
         let (x, y, b, h) = (k.bild.x, k.bild.y, k.bild.b, k.bild.h);
         let f = CreateWindowExW(WS_EX_TOPMOST | WS_EX_TOOLWINDOW, name, &HSTRING::from("Screenshot"), WS_POPUP, x, y, b, h, None, None, Some(i.into()), None)?;
         let s = Stift::auf_fenster(f, b as u32, h as u32)?;
@@ -790,10 +795,14 @@ unsafe extern "system" fn verfahren(h: HWND, m: u32, wp: WPARAM, lp: LPARAM) -> 
                     k.maus = ort(lp);
                     k.bewegt(um());
                 }
-                WM_LBUTTONDOWN => {
-                    SetCapture(h);
+                WM_LBUTTONDOWN | WM_LBUTTONDBLCLK => {
                     k.maus = ort(lp);
-                    k.runter();
+                    if m == WM_LBUTTONDBLCLK && k.nimmt() {
+                        k.ende = Some(true);
+                    } else {
+                        SetCapture(h);
+                        k.runter();
+                    }
                 }
                 WM_LBUTTONUP => {
                     k.maus = ort(lp);
@@ -801,7 +810,6 @@ unsafe extern "system" fn verfahren(h: HWND, m: u32, wp: WPARAM, lp: LPARAM) -> 
                     k.hoch();
                     let _ = ReleaseCapture();
                 }
-                WM_LBUTTONDBLCLK => k.ende = Some(k.wahl.is_some()),
                 // Rechtsklick: einen Schritt zurueck
                 WM_RBUTTONUP => {
                     if k.bearbeitet() {
@@ -971,6 +979,23 @@ mod tests {
         let mut k = knips();
         zug(&mut k, (60.0, 30.0), (61.0, 30.0));
         assert_eq!(k.wahl, Some(R { x0: 50.0, y0: 20.0, x1: 400.0, y1: 90.0 }));
+    }
+    #[test]
+    fn doppelklick_nimmt_das_bild() {
+        let mut k = knips();
+        k.maus = p(200.0, 50.0);
+        assert!(!k.nimmt());
+        zug(&mut k, (200.0, 50.0), (200.0, 50.0));
+        assert!(k.nimmt());
+        let mut bei = |x: f32, y: f32, w: Werkzeug| {
+            (k.maus, k.werkzeug) = (p(x, y), w);
+            k.nimmt()
+        };
+        // Beim Malen, an der Kante und daneben nicht
+        assert!(!bei(200.0, 50.0, Werkzeug::Pfeil) && !bei(51.0, 50.0, Werkzeug::Schnitt) && !bei(20.0, 180.0, Werkzeug::Schnitt));
+        let (l, ..) = k.leiste().unwrap();
+        (k.maus, k.werkzeug) = (p((l.x0 + l.x1) / 2.0, (l.y0 + l.y1) / 2.0), Werkzeug::Schnitt);
+        assert!(!k.nimmt());
     }
     #[test]
     fn verdecktes_ist_wirklich_weg() {

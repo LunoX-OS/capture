@@ -5,7 +5,7 @@ use super::lesen::{Leser, TonLeser};
 use super::{Form, Plan};
 use crate::aufnahme::bild::{karte, Wandler};
 use crate::aufnahme::chip::Chip;
-use crate::aufnahme::datei::Schreiber;
+use crate::aufnahme::datei::{ganz, Schreiber, Zu};
 use crate::aufnahme::ring::{Auszug, Paket, Stueck};
 use crate::aufnahme::{windows_bereit, Clip, Erg, Wo, SEKUNDE};
 use std::path::{Path, PathBuf};
@@ -45,31 +45,33 @@ impl Ausgabe {
     }
 }
 
+/// Bits fuer das Bild, damit die Datei unter `KLEIN` bleibt. Fehler: So lang passt es nicht einmal mit dem schlechtesten Bild
+fn klein_kbit(versuch: usize, sekunden: f64, ton: bool) -> Erg<u32> {
+    const WENIGST: f64 = 150.0;
+    // Der Ton braucht 192 kbit, ein Rest bleibt fuer die Datei selbst
+    let ton = if ton { 200.0 } else { 0.0 };
+    let platz = |v: usize| KLEIN as f64 * [0.90, 0.72, 0.5][v] * 8.0 / 1000.0;
+    let s = platz(0) / (WENIGST + ton);
+    if sekunden > s {
+        return Err(format!("Unter 10 MB passen höchstens {}:{:02} Minuten. Kürze den Clip oder schalte „Klein für Discord“ aus.", s as u32 / 60, s as u32 % 60));
+    }
+    Ok((platz(versuch) / sekunden - ton).clamp(WENIGST, 20_000.0) as u32)
+}
+
 pub fn ausgeben(quelle: &Path, plan: &Plan, ziel: &Path, f: &Fortschritt) -> Erg<Clip> {
     windows_bereit();
-    let sekunden = (plan.bis - plan.von).max(0.1);
-    let mut kbit = None;
     for versuch in 0..3 {
-        if plan.klein {
-            // Der Ton braucht 192 kbit, ein Rest bleibt fuer die Datei selbst
-            let platz = KLEIN as f64 * [0.90, 0.72, 0.5][versuch] * 8.0 / sekunden / 1000.0;
-            kbit = Some(((platz - if plan.laut > 0.0 { 200.0 } else { 0.0 }) as u32).clamp(150, 20_000));
-        }
-        let r = einmal(quelle, plan, ziel, f, kbit);
-        if r.is_err() {
-            let _ = std::fs::remove_file(ziel.with_extension("teil.mp4"));
-            return r;
-        }
-        let c = r?;
-        if !plan.klein || c.bytes <= KLEIN || versuch == 2 {
+        let c = ganz(einmal(quelle, plan, ziel, f, versuch), ziel)?;
+        if !plan.klein || c.bytes <= KLEIN {
+            f.steht.store(1000, Relaxed);
             return Ok(c);
         }
         // Der Chip hat mehr genommen als erlaubt: noch einmal kleiner, an dieselbe Stelle
         let _ = std::fs::remove_file(ziel);
     }
-    Err("Ausgeben".into())
+    Err("Das wird nicht kleiner als 10 MB. Kürze den Clip oder schalte „Klein für Discord“ aus.".into())
 }
-fn einmal(quelle: &Path, plan: &Plan, ziel: &Path, f: &Fortschritt, kbit: Option<u32>) -> Erg<Clip> {
+fn einmal(quelle: &Path, plan: &Plan, ziel: &Path, f: &Fortschritt, versuch: usize) -> Erg<Zu> {
     let k = karte(false)?;
     let mut l = Leser::neu(&k, quelle)?;
     let g = plan.ziel(l.groesse);
@@ -81,11 +83,15 @@ fn einmal(quelle: &Path, plan: &Plan, ziel: &Path, f: &Fortschritt, kbit: Option
     if plan.klein && plan.bis - plan.von > 45.0 {
         fps = fps.min(30);
     }
-    let kbit = kbit.unwrap_or_else(|| ((g.0 as f64 * g.1 as f64 * fps.min(90) as f64 * 0.17 / 1000.0) as u32).clamp(8_000, 120_000));
+    let mit_ton = l.ton && plan.laut > 0.0;
+    let kbit = if plan.klein {
+        klein_kbit(versuch, (plan.bis - plan.von).max(0.1), mit_ton)?
+    } else {
+        ((g.0 as f64 * g.1 as f64 * fps.min(90) as f64 * 0.17 / 1000.0) as u32).clamp(8_000, 120_000)
+    };
     let mut bauer = Bauer::neu(&k)?;
     let wandler = Wandler::neu(&k, g, fps)?;
     let mut chip = Chip::neu(&k.manager, g.0, g.1, fps, kbit)?;
-    let mit_ton = l.ton && plan.laut > 0.0;
     let mut ton = if mit_ton { Some(TonLeser::neu(quelle, plan.von)?) } else { None };
     let (von, bis) = ((plan.von * SEKUNDE as f64) as i64, (plan.bis * SEKUNDE as f64) as i64);
     let takt = SEKUNDE / fps as i64;
@@ -161,7 +167,21 @@ fn einmal(quelle: &Path, plan: &Plan, ziel: &Path, f: &Fortschritt, kbit: Option
     }
     chip.leeren(|p| fertig.push(Paket { zeit: p.zeit, voll: p.voll, daten: p.daten }))?;
     ablegen(&mut fertig, chip.kopf(), true)?;
-    let c = datei.ok_or("In diesem Stück ist kein Bild.")?.fertig()?;
-    f.steht.store(1000, Relaxed);
-    Ok(c)
+    Ok(datei.ok_or("In diesem Stück ist kein Bild.")?.schliessen())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn unter_10_mb_oder_gar_nicht() {
+        assert_eq!(klein_kbit(0, 60.0, true), Ok(1000));
+        assert_eq!(klein_kbit(2, 60.0, false), Ok(666));
+        assert_eq!(klein_kbit(0, 0.1, true), Ok(20_000));
+        // Mit Ton ist frueher Schluss
+        assert!(klein_kbit(0, 205.0, true).is_ok() && klein_kbit(0, 480.0, false).is_ok());
+        assert!(klein_kbit(0, 206.0, true).unwrap_err().contains("3:25 Minuten"));
+        // Beim naechsten Versuch zaehlt nur noch, was herauskommt
+        assert_eq!(klein_kbit(2, 200.0, true), Ok(150));
+    }
 }

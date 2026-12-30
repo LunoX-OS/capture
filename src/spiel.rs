@@ -13,7 +13,6 @@ pub struct Spiel {
     pub exe: String,
     /// Fuer den Dateinamen
     pub name: String,
-    pub groesse: (u32, u32),
 }
 /// Ordner, in denen Spiele liegen
 const ORTE: [&str; 9] = ["\\steamapps\\common\\", "\\epic games\\", "\\riot games\\", "\\xboxgames\\", "\\gog galaxy\\games\\", "\\gog games\\", "\\ubisoft game launcher\\games\\", "\\ea games\\", "\\battle.net\\games\\"];
@@ -108,7 +107,7 @@ pub fn vorne(immer: &[String], nie: &[String]) -> Option<Spiel> {
         if c.right < 640 || c.bottom < 400 || !gilt(&pfad, fuellt, immer, nie) {
             return None;
         }
-        Some(Spiel { fenster: h.0 as isize, pid, name: benennen(&titel(h), &pfad), exe: pfad.rsplit('\\').next().unwrap_or_default().into(), groesse: (c.right as u32, c.bottom as u32) })
+        Some(Spiel { fenster: h.0 as isize, pid, name: benennen(&titel(h), &pfad), exe: pfad.rsplit('\\').next().unwrap_or_default().into() })
     }
 }
 /// exe-Namen der Programme mit Fenster, zum Aussuchen in den Einstellungen

@@ -120,10 +120,7 @@ impl Einstellungen {
     }
     /// Mbit je Sekunde fuer diese Bildgroesse
     pub fn mbit(&self, b: u32, h: u32) -> u32 {
-        // Bit je Bildpunkt und Bild; 120 Bilder brauchen nicht das Doppelte, sie aendern sich weniger
-        let bpp = [0.08, 0.14, 0.22][self.guete as usize];
-        let fps = if self.fps > 60 { 90.0 } else { self.fps as f64 };
-        ((b as f64 * h as f64 * fps * bpp / 1e6).round() as u32).clamp(6, 120)
+        mbit(self.guete, self.fps, b, h)
     }
     pub fn ablage(&self) -> PathBuf {
         if !self.ordner.trim().is_empty() {
@@ -137,6 +134,21 @@ impl Einstellungen {
     pub fn bilder(&self) -> PathBuf {
         self.ablage().join("Screenshots")
     }
+}
+/// Was hier umgestellt wurde, kommt in das, was inzwischen in der Datei steht. Sonst ginge ein Wunsch aus Lunox OS verloren
+pub fn zusammen(alt: &Einstellungen, neu: &Einstellungen, datei: &Einstellungen) -> Einstellungen {
+    let w = |e: &Einstellungen| serde_json::to_value(e).unwrap_or_default();
+    let (alt, hier, mut aus) = (w(alt), w(neu), w(datei));
+    for (k, v) in hier.as_object().into_iter().flatten().filter(|(k, v)| alt.get(k.as_str()) != Some(*v)) {
+        aus[k.as_str()] = v.clone();
+    }
+    serde_json::from_value(aus).unwrap_or_else(|_| neu.clone())
+}
+pub fn mbit(guete: u32, fps: u32, b: u32, h: u32) -> u32 {
+    // Bit je Bildpunkt und Bild; 120 Bilder brauchen nicht das Doppelte, sie aendern sich weniger
+    let bpp = [0.08, 0.14, 0.22][guete.min(2) as usize];
+    let fps = if fps > 60 { 90.0 } else { fps as f64 };
+    ((b as f64 * h as f64 * fps * bpp / 1e6).round() as u32).clamp(6, 120)
 }
 /// „Minecraft 2026-12-24 14.31.05.mp4“, nie ein Name, den es schon gibt
 pub fn dateiname(ordner: &Path, was: &str, endung: &str) -> PathBuf {
@@ -162,6 +174,13 @@ mod tests {
         assert_eq!(videos("C:\\Users\\a\\OneDrive\\Videos".into(), p.clone()), Path::new("C:\\Users\\a\\Videos"));
         assert_eq!(videos("C:\\Users\\a\\OneDrive - Firma\\Videos".into(), p.clone()), Path::new("C:\\Users\\a\\Videos"));
         assert_eq!(videos("D:\\Videos".into(), p), Path::new("D:\\Videos"));
+    }
+    #[test]
+    fn beide_aenderungen_bleiben() {
+        let alt = Einstellungen::default();
+        let (hier, dort) = (Einstellungen { sekunden: 90, ..alt.clone() }, Einstellungen { sekunden: 45, fps: 30, ..alt.clone() });
+        assert_eq!(zusammen(&alt, &hier, &dort), Einstellungen { sekunden: 90, fps: 30, ..alt.clone() });
+        assert_eq!(zusammen(&alt, &alt, &dort), dort);
     }
     #[test]
     fn alte_und_kaputte_dateien() {

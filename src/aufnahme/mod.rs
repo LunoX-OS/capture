@@ -61,13 +61,20 @@ pub enum Ton {
     /// Nur dieses Programm und was es gestartet hat
     Programm(u32),
 }
+/// Wie viel Platz das Bild bekommt
+#[derive(Clone, Copy, Debug)]
+pub enum Rate {
+    Mbit(u32),
+    /// Stufe aus den Einstellungen. Gerechnet wird mit der wirklichen Bildgroesse, denn manches Spiel startet klein und geht dann ins Vollbild
+    Guete(u32),
+}
 #[derive(Clone, Debug)]
 pub struct Vorgabe {
     pub quelle: Quelle,
     /// Hoechstens so viele Zeilen, kleiner wird nie vergroessert
     pub hoehe: u32,
     pub fps: u32,
-    pub mbit: u32,
+    pub rate: Rate,
     /// So viele Sekunden bleiben bereit
     pub sekunden: u32,
     pub ton: Ton,
@@ -76,6 +83,12 @@ pub struct Vorgabe {
 }
 
 impl Vorgabe {
+    fn kbit(&self, (b, h): (u32, u32)) -> u32 {
+        1000 * match self.rate {
+            Rate::Mbit(m) => m,
+            Rate::Guete(g) => crate::einstellungen::mbit(g, self.fps, b, h),
+        }
+    }
     fn mit_ton(&self) -> bool {
         self.ton != Ton::Aus || self.mikro
     }
@@ -168,7 +181,7 @@ impl Aufnahme {
         move |sekunden, ziel| {
             let bis = jetzt();
             let a = g.ring.lock().unwrap().auszug(bis - (sekunden as f64 * SEKUNDE as f64) as i64);
-            datei::schreiben(&a, &ziel, g.v.fps, g.v.mbit * 1000, g.v.mit_ton())
+            datei::schreiben(&a, &ziel, g.v.fps, g.v.kbit(a.groesse), g.v.mit_ton())
         }
     }
     /// Ab jetzt alles in eine Datei, bis `Mitschnitt::stopp`. Der Vorrat laeuft daneben weiter.
@@ -263,7 +276,7 @@ fn mitschreiben(g: &Gemeinsam, ende: &AtomicBool, seit: i64, ziel: &Path, zu: &m
             a.bild.drain(..n);
             if !a.bild.is_empty() && !a.kopf.is_empty() {
                 let z = if zu.is_empty() { ziel.to_path_buf() } else { ziel.with_file_name(format!("{} Teil {}.mp4", ziel.file_stem().unwrap_or_default().to_string_lossy(), zu.len() + 1)) };
-                *offen = Some((datei::Schreiber::neu(&a, &z, g.v.fps, g.v.mbit * 1000, g.v.mit_ton(), true)?, stand));
+                *offen = Some((datei::Schreiber::neu(&a, &z, g.v.fps, g.v.kbit(a.groesse), g.v.mit_ton(), true)?, stand));
             }
         }
         if let Some((s, _)) = offen {
@@ -301,7 +314,7 @@ mod tests {
     }
     fn gemeinsam() -> Gemeinsam {
         windows_bereit();
-        let v = Vorgabe { quelle: Quelle::Schirm(0), hoehe: 64, fps: 30, mbit: 1, sekunden: 10, ton: Ton::Alles, mikro: false, zeiger: false };
+        let v = Vorgabe { quelle: Quelle::Schirm(0), hoehe: 64, fps: 30, rate: Rate::Mbit(1), sekunden: 10, ton: Ton::Alles, mikro: false, zeiger: false };
         let g = Gemeinsam { ring: Mutex::new(Ring::neu(10)), lage: Default::default(), z: Default::default(), stopp: AtomicBool::new(false), v };
         fuellen(&g, jetzt());
         g
@@ -348,6 +361,29 @@ mod tests {
         assert_eq!(namen(), ["a.mp4", "b.mp4", "c Teil 2.mp4", "c Teil 3.teil.mp4", "c.mp4"]);
         drop(gesperrt);
         std::fs::remove_dir_all(o).unwrap();
+    }
+    #[test]
+    fn ein_fertiger_clip_geht_nicht_verloren() {
+        if crate::fehlt(&["mfplat.dll", "mfreadwrite.dll"]) {
+            return;
+        }
+        let o = std::env::temp_dir().join(format!("lunox-capture-clip-{}", std::process::id()));
+        // Den Namen haelt schon ein Ordner, also scheitert nur das Umbenennen
+        std::fs::create_dir_all(o.join("a.mp4").join("x")).unwrap();
+        let g = gemeinsam();
+        let schreiben = |n: &str| datei::schreiben(&g.ring.lock().unwrap().auszug(0), &o.join(n), 30, 1000, true);
+        let e = schreiben("a.mp4").unwrap_err();
+        assert!(e.contains("a.teil.mp4") && o.join("a.teil.mp4").exists(), "{e}");
+        assert_eq!(mp4::retten(&o), (vec![o.join("a (gerettet).mp4")], vec![]));
+        // Ton von 1000 Stunden spaeter: Bis dorthin mit Stille gefuellt, reichte kein Speicher
+        g.ring.lock().unwrap().ton_dazu(0, ring::Stueck { zeit: jetzt() + 3_600_000 * SEKUNDE, werte: vec![1i16; 960].into() });
+        assert!((schreiben("b.mp4").unwrap().sekunden - 2.0).abs() < 0.01);
+        std::fs::remove_dir_all(o).unwrap();
+    }
+    #[test]
+    fn vollbild_bekommt_mehr_platz() {
+        let v = Vorgabe { fps: 60, rate: Rate::Guete(1), ..gemeinsam().v };
+        assert_eq!((v.kbit((854, 480)), v.kbit((2560, 1440))), (6_000, 31_000));
     }
     #[test]
     fn freier_platz_auch_ohne_ordner() {

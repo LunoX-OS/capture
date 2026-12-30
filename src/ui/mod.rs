@@ -46,8 +46,9 @@ pub type Wecker = Arc<dyn Fn() + Send + Sync>;
 /// `groesse` in Prozent. Gross geht nur, soweit noch alles ins Fenster passt.
 fn massstab(breite: f32, hoehe: f32, groesse: f32) -> f32 {
     let k = (breite / 1600.0).min(hoehe / 950.0).clamp(0.84, 1.08) * groesse / 100.0;
-    let passt = (breite / 1333.0).min(hoehe / 833.0).max(0.84);
-    ((k * 25.0).round() / 25.0).min((passt * 25.0 + 0.01).floor() / 25.0).max(0.72)
+    let passt = (breite / 1333.0).min(hoehe / 833.0);
+    // Unter 0,72 nur, wenn der Bildschirm nicht mehr hergibt. Die 0,05 fangen ab, dass Windows das kleinste Fenster etwas abrundet
+    ((k * 25.0).round() / 25.0).max(0.72).min((passt * 25.0 + 0.05).floor() / 25.0).max(0.52)
 }
 
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -95,6 +96,8 @@ pub struct App {
     sammlung: Sammlung,
     clips: Arc<Vec<Datei>>,
     screenshots: Arc<Vec<Datei>>,
+    /// So kamen die Listen zuletzt an. Was hier umbenannt oder geloescht wurde, gilt, bis wieder nachgesehen ist
+    geholt: [Arc<Vec<Datei>>; 2],
     /// Es wurde schon einmal nachgesehen, vorher steht nirgends „noch keine“
     gesehen: bool,
     drueben: Drueben,
@@ -159,6 +162,8 @@ pub struct App {
     /// Bilder ohne Fenster: keine Toene, nichts oeffnen, nichts schreiben
     pub stumm: bool,
     letzter_ton: f64,
+    /// Der zuletzt gezogene Regler und sein genauer Stand
+    drehrest: Option<(Id, f32)>,
     roll: std::collections::HashMap<Id, f32>,
     bilder: bilder::Bilder,
     hinweis: Option<(String, f64)>,
@@ -176,6 +181,10 @@ impl App {
         ctx.options_mut(|o| {
             o.zoom_with_keyboard = false;
             o.repaint_on_widget_change = false;
+            // Sonst geht ein Klick ins Leere, wenn die Taste laenger als 0,8 s unten war
+            o.input_options.max_click_duration = f64::INFINITY;
+            // Oder wenn die Maus beim Druecken ein Stueck rutscht. Wo feines Ziehen zaehlt, beginnt es trotzdem frueher
+            o.input_options.max_click_dist = 12.0;
         });
         let (eigene, eigene_fest) = eigene::laden(&orte.daten);
         let eigener = design::eigener_look(&eigene, &orte);
@@ -194,6 +203,7 @@ impl App {
             sammlung,
             clips: Default::default(),
             screenshots: Default::default(),
+            geholt: Default::default(),
             gesehen: false,
             gesperrt: false,
             drueben: Drueben { gesehen: -9.0, ..Default::default() },
@@ -240,6 +250,7 @@ impl App {
             tot: false,
             stumm,
             letzter_ton: 0.0,
+            drehrest: None,
             roll: Default::default(),
             bilder: Default::default(),
             hinweis: None,
@@ -272,7 +283,8 @@ impl App {
     fn sammlung_holen(&mut self) {
         let s = self.sammlung.stand();
         self.gesehen |= s.da;
-        if !Arc::ptr_eq(&s.clips, &self.clips) || !Arc::ptr_eq(&s.bilder, &self.screenshots) {
+        if !Arc::ptr_eq(&s.clips, &self.geholt[0]) || !Arc::ptr_eq(&s.bilder, &self.geholt[1]) {
+            self.geholt = [s.clips.clone(), s.bilder.clone()];
             (self.clips, self.screenshots) = (s.clips, s.bilder);
             self.regal_pflegen();
         }
@@ -319,6 +331,12 @@ impl App {
         }
         let mut fehler = None;
         if self.e != self.e_alt {
+            // Lunox OS hat in der Zwischenzeit auch etwas umgestellt: beides gilt
+            if self.stempel().is_some_and(|s| Some(s) != self.e_stempel) {
+                if let Ok(d) = Einstellungen::laden(&self.orte.daten) {
+                    self.e = crate::einstellungen::zusammen(&self.e_alt, &self.e, &d);
+                }
+            }
             if (self.e.clips(), self.e.bilder()) != (self.e_alt.clips(), self.e_alt.bilder()) {
                 self.sammlung.ordner_setzen([self.e.clips(), self.e.bilder()]);
             }
@@ -344,12 +362,24 @@ impl App {
     }
     /// Beim Beenden: alles Offene schreiben und darauf warten
     pub fn schluss(&mut self) {
+        self.name_fertig();
         self.look_schreiben();
         self.sichern();
         self.abgleich.beenden();
         self.schnitt_schluss();
+        self.loeschen_schluss();
         self.arbeit.abwarten();
         self.kuerzel_schluss();
+    }
+    /// Darf das Fenster zu? Fragt einmal nach, wenn im Schnitt etwas ungespeichert ist
+    pub fn darf_zu(&mut self, zeit: f64) -> bool {
+        // Von aussen kommt die Frage auch, wenn lange nichts gezeichnet wurde
+        self.zeit = zeit;
+        let ja = self.schnitt_darf_weg();
+        if !ja {
+            self.hinweisen("Noch nicht gespeichert. Schließ noch einmal, dann ist die Bearbeitung weg.");
+        }
+        ja
     }
     pub fn sichtbar_setzen(&mut self, an: bool) {
         self.sammlung.sichtbar_setzen(an);
@@ -462,6 +492,7 @@ impl App {
         while let Ok(t) = self.post.1.try_recv() {
             self.hinweisen(&t);
         }
+        self.geloescht_holen();
         self.sammlung_holen();
         self.drueben_holen();
         self.arbeit_holen();
@@ -592,7 +623,7 @@ impl App {
                     self.z.linie(c + vec2(-s, s), c + vec2(s, -s), 1.1, f);
                 }
             }
-            if t.klick {
+            if t.klick && (w != Wunsch::Zu || self.darf_zu(self.zeit)) {
                 self.wuensche.push(w);
             }
         }
@@ -618,6 +649,8 @@ impl App {
     }
     fn blatt_wechseln(&mut self, b: Blatt) {
         if self.blatt != b {
+            self.name_fertig();
+            self.kuerzel_schluss();
             self.blatt = b;
             self.filter_seit = self.zeit;
             self.regal.gross = false;
@@ -665,8 +698,12 @@ impl App {
                 self.z.rechts(q.right() - 14.0, q.center().y, &zahl.to_string(), stil(12.5, 520.0, misch(t3(), auf_glut(), k)));
             }
             if t.klick {
-                self.schnitt_verlassen();
-                self.blatt_wechseln(b);
+                if self.schnitt_darf_weg() {
+                    self.schnitt_verlassen();
+                    self.blatt_wechseln(b);
+                } else {
+                    self.hinweisen("Noch nicht gespeichert. Klick noch einmal, dann ist die Bearbeitung weg.");
+                }
             }
         }
         let y = r.top() + INNEN + BLAETTER.len() as f32 * ZEILE + 14.0;
@@ -748,5 +785,8 @@ mod tests {
         assert_eq!(massstab(1920.0, 1080.0, 130.0), 1.28);
         // Das kleinste Fenster: Groesser als bisher wird dort nichts, kleiner schon
         assert_eq!((massstab(1120.0, 700.0, 100.0), massstab(1120.0, 700.0, 130.0), massstab(1120.0, 700.0, 75.0)), (0.84, 0.84, 0.72));
+        // Kleiner Bildschirm (1024x768): lieber kleiner als abgeschnitten
+        assert_eq!((massstab(1008.0, 712.0, 100.0), massstab(1264.0, 664.0, 100.0)), (0.72, 0.76));
+        assert_eq!(massstab(1119.2, 699.2, 100.0), 0.84);
     }
 }

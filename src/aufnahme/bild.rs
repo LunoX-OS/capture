@@ -17,7 +17,7 @@ use windows::Win32::Graphics::Direct3D::D3D_DRIVER_TYPE_HARDWARE;
 use windows::Win32::Graphics::Direct3D11::*;
 use windows::Win32::Graphics::Dxgi::Common::*;
 use windows::Win32::Graphics::Dxgi::IDXGIDevice;
-use windows::Win32::Graphics::Gdi::HMONITOR;
+use windows::Win32::Graphics::Gdi::{GetMonitorInfoW, HMONITOR, MONITORINFO};
 use windows::Win32::Media::MediaFoundation::*;
 use windows::Win32::System::Threading::*;
 use windows::Win32::System::WinRT::Direct3D11::{CreateDirect3D11DeviceFromDXGIDevice, IDirect3DDxgiInterfaceAccess};
@@ -234,7 +234,7 @@ fn schleife(g: &Gemeinsam) -> Erg<()> {
         let inhalt = fang.groesse;
         let ziel = zielgroesse((inhalt.Width, inhalt.Height), v.hoehe);
         let wandler = Wandler::neu(&k, ziel, v.fps)?;
-        let mut chip = Chip::neu(&k.manager, ziel.0, ziel.1, v.fps, v.mbit * 1000)?;
+        let mut chip = Chip::neu(&k.manager, ziel.0, ziel.1, v.fps, v.kbit(ziel))?;
         g.ring.lock().unwrap().von_vorn(ziel);
         {
             let mut l = g.lage.lock().unwrap();
@@ -292,10 +292,12 @@ fn schleife(g: &Gemeinsam) -> Erg<()> {
             if anders.is_some_and(|(s, seit)| jetzt() - seit > SEKUNDE && zielgroesse((s.Width, s.Height), v.hoehe) != ziel) {
                 continue 'neu;
             }
-            if let Quelle::Fenster(h) = v.quelle {
-                if n % fps == 0 && !unsafe { IsWindow(Some(HWND(h as *mut _))) }.as_bool() {
-                    return Ok(());
-                }
+            if n % fps == 0 && weg(v.quelle) {
+                return match v.quelle {
+                    Quelle::Fenster(_) => Ok(()),
+                    // Sonst liefe die Aufnahme mit dem letzten Bild einfach weiter
+                    Quelle::Schirm(_) => Err("Der aufgenommene Bildschirm ist nicht mehr da.".into()),
+                };
             }
             let gleich = neu.is_none();
             if let Some(s) = neu {
@@ -321,6 +323,17 @@ fn schleife(g: &Gemeinsam) -> Erg<()> {
         }
     }
 }
+/// Fenster zu oder Bildschirm abgezogen
+fn weg(q: Quelle) -> bool {
+    let mut m = MONITORINFO { cbSize: size_of::<MONITORINFO>() as u32, ..Default::default() };
+    !unsafe {
+        match q {
+            Quelle::Fenster(h) => IsWindow(Some(HWND(h as *mut _))),
+            Quelle::Schirm(h) => GetMonitorInfoW(HMONITOR(h as *mut _), &mut m),
+        }
+    }
+    .as_bool()
+}
 /// Dasselbe Bild mit neuer Zeit
 fn noch_einmal(s: &IMFSample) -> Erg<IMFSample> {
     unsafe {
@@ -333,6 +346,13 @@ fn noch_einmal(s: &IMFSample) -> Erg<IMFSample> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn abgezogen_oder_zu() {
+        use windows::Win32::Foundation::POINT;
+        use windows::Win32::Graphics::Gdi::{MonitorFromPoint, MONITOR_DEFAULTTOPRIMARY};
+        assert!(weg(Quelle::Schirm(0)) && weg(Quelle::Schirm(0x7fff_fff0)) && weg(Quelle::Fenster(0)));
+        assert!(!weg(Quelle::Schirm(unsafe { MonitorFromPoint(POINT::default(), MONITOR_DEFAULTTOPRIMARY) }.0 as isize)));
+    }
     #[test]
     fn groessen() {
         assert_eq!(zielgroesse((2560, 1440), 1440), (2560, 1440));

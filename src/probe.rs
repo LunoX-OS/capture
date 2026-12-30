@@ -129,7 +129,7 @@ pub fn laufen(a: &[String]) -> i32 {
         _ => Ton::Aus,
     };
     let sek = zahl("--sekunden", 10);
-    let vorgabe = Vorgabe { quelle, hoehe: zahl("--hoehe", 1440), fps: zahl("--fps", 60), mbit: zahl("--mbit", 30), sekunden: zahl("--vorrat", 30), ton, mikro: false, zeiger: true };
+    let vorgabe = Vorgabe { quelle, hoehe: zahl("--hoehe", 1440), fps: zahl("--fps", 60), rate: Rate::Mbit(zahl("--mbit", 30)), sekunden: zahl("--vorrat", 30), ton, mikro: false, zeiger: true };
     // Im Wechsel an und aus, waehrend die Messlast laeuft: so stoert nicht, was sonst noch auf dem PC passiert
     if let Some(t) = wert("--takt") {
         let ab = Instant::now();

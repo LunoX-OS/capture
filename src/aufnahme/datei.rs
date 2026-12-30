@@ -1,7 +1,7 @@
 //! Aus dem Vorrat wird eine MP4. Das Video wird nur umgefuellt, allein der Ton wird gepackt.
 
 use super::chip::h264;
-use super::ring::{Auszug, Paket};
+use super::ring::{Auszug, Paket, LUECKE};
 use super::ton::RATE;
 use super::{Erg, Wo, SEKUNDE};
 use std::collections::VecDeque;
@@ -71,8 +71,10 @@ impl Schreiber {
     }
     /// Haengt an. Ton wird nur bis `ton_bis` geschrieben, spaeterer wartet auf das naechste Mal.
     pub fn dazu(&mut self, a: &Auszug, ton_bis: i64) -> Erg<()> {
+        // Ton von weit hinter dem letzten Bild kommt von nach dem Energiesparen: Bis dorthin wuerde alles mit Stille gefuellt
+        let ende = a.bild.last().map_or(self.bis, |p| p.zeit) + LUECKE;
         for (i, s) in a.ton.iter().enumerate() {
-            for s in s {
+            for s in s.iter().filter(|s| s.zeit < ende) {
                 self.misch.dazu(i, je(s.zeit - self.von), &s.werte);
             }
         }
@@ -106,9 +108,6 @@ impl Schreiber {
     pub fn sekunden(&self) -> f32 {
         (self.bis - self.von) as f32 / SEKUNDE as f32
     }
-    pub fn fertig(self) -> Erg<Clip> {
-        self.schliessen().fertig()
-    }
     /// Auch nach einem Fehler: Bei langen Aufnahmen ist alles bis dahin zu gebrauchen
     pub fn schliessen(mut self) -> Zu {
         self.fertig = true;
@@ -131,21 +130,39 @@ impl Zu {
         if !(self.lang && super::mp4::zusammensetzen(&self.halb).unwrap_or(false)) {
             self.gut?;
         }
-        std::fs::rename(&self.halb, &self.ziel).map_err(|e| format!("Clip ablegen: {e}"))?;
+        umziehen(&self.halb, &self.ziel).map_err(|e| format!("Der Clip ist fertig, ließ sich aber nicht umbenennen: {e}. Er heißt noch „{}“, beim nächsten Start holt Capture ihn zurück.", self.halb.file_name().unwrap_or_default().to_string_lossy()))?;
         Ok(Clip { sekunden: self.sekunden, bytes: std::fs::metadata(&self.ziel).map_or(0, |m| m.len()), pfad: self.ziel })
     }
 }
+/// Der Virenschutz haelt eine neue Datei gern einen Augenblick fest, deshalb zwei Sekunden lang immer wieder
+pub fn umziehen(von: &Path, nach: &Path) -> std::io::Result<()> {
+    for _ in 0..20 {
+        if std::fs::rename(von, nach).is_ok() {
+            return Ok(());
+        }
+        std::thread::sleep(std::time::Duration::from_millis(100));
+    }
+    std::fs::rename(von, nach)
+}
 /// Ein Auszug, eine Datei
 pub fn schreiben(a: &Auszug, ziel: &Path, fps: u32, kbit: u32, ton: bool) -> Erg<Clip> {
-    let halb = ziel.with_extension("teil.mp4");
-    let r = Schreiber::neu(a, ziel, fps, kbit, ton, false).and_then(|mut s| {
-        s.dazu(a, i64::MAX)?;
-        s.fertig()
-    });
-    if r.is_err() {
-        let _ = std::fs::remove_file(halb);
+    ganz(
+        Schreiber::neu(a, ziel, fps, kbit, ton, false).and_then(|mut s| {
+            s.dazu(a, i64::MAX)?;
+            Ok(s.schliessen())
+        }),
+        ziel,
+    )
+}
+/// Eine Datei am Stueck gilt ganz oder gar nicht. Scheitert nur noch das Umbenennen, bleibt sie liegen, und `retten` holt sie.
+pub fn ganz(r: Erg<Zu>, ziel: &Path) -> Erg<Clip> {
+    match r.and_then(|z| z.gut.clone().map(|_| z)) {
+        Ok(z) => z.fertig(),
+        Err(e) => {
+            let _ = std::fs::remove_file(ziel.with_extension("teil.mp4"));
+            Err(e)
+        }
     }
-    r
 }
 fn je(zeit: i64) -> i64 {
     (zeit as i128 * RATE as i128 / SEKUNDE as i128) as i64

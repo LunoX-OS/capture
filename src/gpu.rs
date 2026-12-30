@@ -297,6 +297,14 @@ impl Grafik {
         let weg = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
         let w = weg.clone();
         dev.set_device_lost_callback(move |_, _| w.store(true, std::sync::atomic::Ordering::SeqCst));
+        // Im Fenster kommen nach einer verlorenen Karte noch Fehler hinterher, und wgpu beendet dabei sonst das Programm, bevor es neu starten kann
+        if flaeche.is_some() {
+            let w = weg.clone();
+            dev.on_uncaptured_error(std::sync::Arc::new(move |e: wgpu::Error| {
+                eprintln!("Grafik: {e}");
+                w.store(true, std::sync::atomic::Ordering::SeqCst);
+            }));
+        }
 
         let format = match &flaeche {
             Some(f) => {

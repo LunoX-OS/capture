@@ -4,6 +4,9 @@ use super::SEKUNDE;
 use std::collections::VecDeque;
 use std::sync::Arc;
 
+/// Fehlt zwischen zwei Bildern so viel, war der PC im Energiesparen
+pub const LUECKE: i64 = 5 * SEKUNDE;
+
 #[derive(Clone)]
 pub struct Paket {
     pub zeit: i64,
@@ -49,6 +52,12 @@ impl Ring {
         self.stand += 1;
     }
     pub fn bild_dazu(&mut self, p: Paket) {
+        // Was vor der Luecke war, gehoert nicht in denselben Clip: Dort stuende das Bild stundenlang
+        if self.bild.back().is_some_and(|b| p.zeit - b.zeit > LUECKE) {
+            self.bild.clear();
+            self.bytes = 0;
+            self.stand += 1;
+        }
         if self.bild.is_empty() && !p.voll {
             return;
         }
@@ -121,6 +130,24 @@ mod tests {
         assert!(a.bild[0].voll && a.bild[0].zeit == 170 * SEKUNDE / 10);
         // Mehr verlangt als da ist: dann eben alles
         assert_eq!(r.auszug(0).bild.len(), r.bild.len());
+    }
+    #[test]
+    fn nach_dem_energiesparen_von_vorn() {
+        let mut r = Ring::neu(5);
+        r.kopf = vec![1u8].into();
+        for n in 0..25 {
+            r.bild_dazu(paket(n));
+        }
+        // Eine Stunde spaeter, erst halbe Bilder, dann wieder ein volles
+        for n in 36025..36045 {
+            r.bild_dazu(paket(n));
+        }
+        let a = r.auszug(0);
+        assert!(a.bild[0].voll && a.bild[0].zeit == 36030 * SEKUNDE / 10);
+        assert_eq!((a.bild.len(), r.bytes, r.stand, r.kopf.len()), (15, 1500, 1, 1));
+        // Ein kurzer Haenger ist keine Luecke
+        r.bild_dazu(paket(36080));
+        assert_eq!((r.bild.len(), r.stand), (16, 1));
     }
     #[test]
     fn ohne_volles_bild_kein_anfang() {

@@ -419,7 +419,7 @@ impl App {
             let mitte = m + self.z.versatz;
             if a.double_clicked() {
                 grad = FARBTON;
-            } else if let Some(p) = a.interact_pointer_pos().filter(|p| a.is_pointer_button_down_on() && p.distance(mitte) > radius * 0.45) {
+            } else if let Some(p) = teile::zugriff(ui, &a).filter(|p| p.distance(mitte) > radius * 0.45) {
                 grad = ((p - mitte).angle().to_degrees() + 90.0).rem_euclid(360.0);
             }
             if grad != self.look.farbton {
@@ -569,6 +569,25 @@ fn bereiche(felder: &[String]) -> Vec<&'static str> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn ganz_kurzer_klick_auf_den_farbkreis() {
+        let o = std::env::temp_dir().join(format!("lunox-capture-ring-{}", std::process::id()));
+        let ctx = egui::Context::default();
+        let mut a = App::neu(ctx.clone(), Orte { daten: o.join("d"), gemeinsam: o.join("g"), deck: o.join("deck") }, Vec::new(), Arc::new(|| {}), true);
+        a.look.farbton = 10.0;
+        // Rechts auf dem Ring, das sind 90 Grad
+        let m = pos2(312.0, 172.0);
+        let knopf = |pressed| egui::Event::PointerButton { pos: m, button: egui::PointerButton::Primary, pressed, modifiers: Default::default() };
+        for (i, events) in [vec![], vec![egui::Event::PointerMoved(m)], vec![knopf(true), knopf(false)], vec![]].into_iter().enumerate() {
+            let feld = Rect::from_min_size(Pos2::ZERO, vec2(400.0, 300.0));
+            let roh = egui::RawInput { screen_rect: Some(feld), time: Some(i as f64 * 0.05), focused: true, events, ..Default::default() };
+            let _ = ctx.run_ui(roh, |ui| {
+                a.z.leeren(1.0);
+                a.farbring(ui, feld);
+            });
+        }
+        assert_eq!(a.look.farbton.round(), 90.0);
+    }
     #[test]
     fn schlicht_und_still_aendern_nur_die_anzeige() {
         let a = Aussehen { stil: SCHLICHT.into(), hintergrund: "glut".into(), groesse: 88.0, ..Default::default() };

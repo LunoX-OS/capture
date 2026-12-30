@@ -14,7 +14,7 @@ use std::time::{Duration, Instant};
 use windows::core::HSTRING;
 use windows::Win32::Foundation::{GetLastError, ERROR_ALREADY_EXISTS, HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
 use windows::Win32::Graphics::Dwm::{DwmGetWindowAttribute, DwmSetWindowAttribute, DWMWA_CLOAKED, DWMWA_USE_IMMERSIVE_DARK_MODE};
-use windows::Win32::Graphics::Gdi::ScreenToClient;
+use windows::Win32::Graphics::Gdi::{GetMonitorInfoW, MonitorFromWindow, ScreenToClient, MONITORINFO, MONITOR_DEFAULTTONEAREST};
 use windows::Win32::System::Power::{GetSystemPowerStatus, SYSTEM_POWER_STATUS};
 use windows::Win32::System::Threading::CreateMutexW;
 use windows::Win32::UI::HiDpi::{GetDpiForWindow, GetSystemMetricsForDpi};
@@ -54,6 +54,8 @@ struct Offen {
     grafik: Grafik,
     eingabe: egui_winit::State,
     gezeigt: bool,
+    /// So gross ging es auf. Gemerkt wird erst, was jemand daran aendert: Vielleicht war nur dieser Bildschirm zu klein
+    anfang: Option<(f32, f32)>,
 }
 struct Programm {
     ctx: egui::Context,
@@ -194,6 +196,8 @@ impl Programm {
         };
         TEST.set(self.ruhig);
         kopf_einrichten(hwnd);
+        einpassen(hwnd);
+        let anfang = Some(logisch(&f));
         // Erst jetzt: Sonst merkt sich Windows zum Wiederherstellen noch die Hoehe mit Titelzeile, und es waechst bei jedem Start
         if self.app.eigene.maximiert && !self.ruhig {
             f.set_maximized(true);
@@ -213,7 +217,7 @@ impl Programm {
             println!("Grafik: {:?}, {}, Ausgabe {:?} aus {:?}", i.backend, i.name, werte.present_mode, flaeche.get_capabilities(&grafik.adapter).present_modes);
         }
         let eingabe = egui_winit::State::new(self.ctx.clone(), ViewportId::ROOT, el, Some(f.scale_factor() as f32), None, Some(grafik.dev.limits().max_texture_dimension_2d as usize));
-        self.offen = Some(Offen { fenster: f, hwnd, flaeche, werte, grafik, eingabe, gezeigt: false });
+        self.offen = Some(Offen { fenster: f, hwnd, flaeche, werte, grafik, eingabe, gezeigt: false, anfang });
         self.start = Instant::now();
         self.zuletzt = self.start;
         Ok(())
@@ -277,7 +281,12 @@ impl Programm {
         // Das Vollbild ist nur fuer jetzt: Beim naechsten Start gilt wieder das Fenster von davor
         let merken = o.gezeigt && !self.app.vollbild;
         if !self.app.maximiert && merken {
-            (self.app.eigene.breite, self.app.eigene.hoehe) = ((g.width as f32 / ppp).round(), (g.height as f32 / ppp).round());
+            let neu = logisch(&o.fenster);
+            // Ein anderer Bildschirm rundet anders, das ist noch keine neue Groesse
+            if o.anfang.is_none_or(|a| (a.0 - neu.0).abs().max((a.1 - neu.1).abs()) > 1.0) {
+                (self.app.eigene.breite, self.app.eigene.hoehe) = neu;
+                o.anfang = None;
+            }
         }
         if merken {
             self.app.eigene.maximiert = self.app.maximiert;
@@ -406,8 +415,17 @@ impl ApplicationHandler<Neu> for Programm {
                 self.bild(el);
                 return;
             }
+            // Alt+F4, Taskleiste oder das Setup. Faehrt Windows herunter, kommt das hier nicht an und haelt niemanden auf
             WindowEvent::CloseRequested => {
-                el.exit();
+                if self.app.darf_zu(self.start.elapsed().as_secs_f64()) {
+                    el.exit();
+                } else if let Some(o) = &self.offen {
+                    // Die Rueckfrage muss man sehen
+                    o.fenster.set_minimized(false);
+                    o.fenster.focus_window();
+                    self.dran = true;
+                    self.regung = Instant::now();
+                }
                 return;
             }
             WindowEvent::Focused(an) => self.app.vorne_setzen(*an),
@@ -533,6 +551,32 @@ fn rahmenbreite(h: HWND) -> (i32, i32) {
     }
 }
 
+/// Innengroesse, wie sie gemerkt wird: unabhaengig von der Vergroesserung in Windows
+fn logisch(f: &Window) -> (f32, f32) {
+    let g = f.inner_size().to_logical::<f32>(f.scale_factor());
+    (g.width.round(), g.height.round())
+}
+
+/// Platz auf dem Bildschirm, auf dem das Fenster steht, ohne Taskleiste
+fn freier_platz(h: HWND) -> Option<RECT> {
+    let mut m = MONITORINFO { cbSize: size_of::<MONITORINFO>() as u32, ..Default::default() };
+    unsafe { GetMonitorInfoW(MonitorFromWindow(h, MONITOR_DEFAULTTONEAREST), &mut m) }.as_bool().then_some(m.rcWork)
+}
+/// Das Fenster so verschoben und notfalls verkleinert, dass es ganz auf den freien Platz passt
+fn passend(w: RECT, frei: RECT) -> RECT {
+    let (b, h) = ((w.right - w.left).min(frei.right - frei.left), (w.bottom - w.top).min(frei.bottom - frei.top));
+    let (x, y) = (w.left.clamp(frei.left, frei.right - b), w.top.clamp(frei.top, frei.bottom - h));
+    RECT { left: x, top: y, right: x + b, bottom: y + h }
+}
+fn einpassen(h: HWND) {
+    let mut w = RECT::default();
+    let (Ok(()), Some(frei)) = (unsafe { GetWindowRect(h, &mut w) }, freier_platz(h)) else { return };
+    let r = passend(w, frei);
+    if r != w {
+        let _ = unsafe { SetWindowPos(h, None, r.left, r.top, r.right - r.left, r.bottom - r.top, SWP_NOZORDER | SWP_NOACTIVATE) };
+    }
+}
+
 /// Die Titelzeile wird zur Flaeche der App, der Rahmen von Windows bleibt.
 fn kopf_einrichten(h: HWND) {
     unsafe {
@@ -559,6 +603,15 @@ unsafe extern "system" fn verfahren(h: HWND, m: u32, wp: WPARAM, lp: LPARAM) -> 
             CallWindowProcW(v, h, m, wp, lp)
         };
         match m {
+            // Die kleinste Groesse gilt nur, soweit der Bildschirm sie hergibt
+            WM_GETMINMAXINFO => {
+                let r = weiter();
+                if let Some(frei) = freier_platz(h) {
+                    let k = &mut (*(lp.0 as *mut MINMAXINFO)).ptMinTrackSize;
+                    (k.x, k.y) = (k.x.min(frei.right - frei.left), k.y.min(frei.bottom - frei.top));
+                }
+                r
+            }
             WM_NCCALCSIZE if wp.0 != 0 && rahmenlos(h) => LRESULT(0),
             WM_NCHITTEST if rahmenlos(h) => LRESULT(HTCLIENT as isize),
             WM_NCCALCSIZE if wp.0 != 0 => {
@@ -598,5 +651,22 @@ unsafe extern "system" fn verfahren(h: HWND, m: u32, wp: WPARAM, lp: LPARAM) -> 
             }
             _ => weiter(),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    fn r(left: i32, top: i32, right: i32, bottom: i32) -> RECT {
+        RECT { left, top, right, bottom }
+    }
+    #[test]
+    fn das_fenster_passt_immer_auf_den_bildschirm() {
+        // 1024x768 mit Taskleiste: Der Schliessen-Knopf lag rechts draussen
+        assert_eq!(passend(r(-48, 25, 1088, 733), r(0, 0, 1024, 720)), r(0, 12, 1024, 720));
+        // 1920x1080 bei 150 %, Nebenbildschirm links, Taskleiste oben
+        assert_eq!(passend(r(-1810, 10, -106, 1072), r(-1920, 72, 0, 1080)), r(-1810, 72, -106, 1080));
+        // Was passt, bleibt, wo es ist
+        assert_eq!(passend(r(160, 54, 1776, 1012), r(0, 0, 1920, 1032)), r(160, 54, 1776, 1012));
     }
 }

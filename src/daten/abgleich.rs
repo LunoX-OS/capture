@@ -53,8 +53,9 @@ impl Abgleich {
             *stand.lock().unwrap_or_else(|e| e.into_inner()) = neu;
             true
         };
-        let mut marke = gemeinsam::stempel(&ordner);
-        lesen(&stand, &ordner);
+        let erst = gemeinsam::stempel(&ordner);
+        // None: noch nie gelesen, etwa weil gerade ein anderes Programm daran war
+        let mut marke = lesen(&stand, &ordner).then_some(erst);
         let Some(anlegen) = anlegen else { return a };
         let (tx, rx): (Sender<Vec<Tat>>, Receiver<Vec<Tat>>) = channel();
         a.auftrag = Some(tx);
@@ -72,8 +73,8 @@ impl Abgleich {
                     }
                 }
                 let jetzt = gemeinsam::stempel(&ordner);
-                if (jetzt != marke || t.is_ok()) && lesen(&stand, &ordner) {
-                    marke = jetzt;
+                if (marke != Some(jetzt) || t.is_ok()) && lesen(&stand, &ordner) {
+                    marke = Some(jetzt);
                 }
                 if let Some(e) = fehler {
                     stand.lock().unwrap_or_else(|e| e.into_inner()).fehler = Some(satz(&e));

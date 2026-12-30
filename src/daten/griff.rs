@@ -1,8 +1,10 @@
 //! Was Windows mit einer Datei tun soll: kopieren, zeigen, in den Papierkorb, einen Ordner waehlen.
 
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
+use std::sync::Arc;
 use windows::core::{HSTRING, PCWSTR};
-use windows::Win32::Foundation::{GlobalFree, HANDLE, HWND};
+use windows::Win32::Foundation::{E_ABORT, GlobalFree, HANDLE, HWND};
 use windows::Win32::System::Com::{CoCreateInstance, CoInitializeEx, CoTaskMemFree, CoUninitialize, CLSCTX_INPROC_SERVER, COINIT_APARTMENTTHREADED, COINIT_DISABLE_OLE1DDE};
 use windows::Win32::System::DataExchange::{CloseClipboard, EmptyClipboard, OpenClipboard, SetClipboardData};
 use windows::Win32::System::Memory::{GlobalAlloc, GlobalLock, GlobalUnlock, GMEM_MOVEABLE};
@@ -67,24 +69,62 @@ pub fn oeffnen(p: &Path) {
         ShellExecuteW(None, windows::core::w!("open"), &p, PCWSTR::null(), PCWSTR::null(), windows::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL);
     }));
 }
-/// Nie ganz weg: Aus dem Papierkorb kommt alles zurueck. Gibt es dort keinen, passiert nichts.
-pub fn papierkorb(p: &Path) -> Result<(), String> {
-    let p = p.to_path_buf();
-    let r = std::thread::spawn(move || {
-        com(|| unsafe {
-            let o: IFileOperation = CoCreateInstance(&FileOperation, None, CLSCTX_INPROC_SERVER)?;
-            o.SetOperationFlags(FOF_ALLOWUNDO | FOF_NOCONFIRMATION | FOF_SILENT | FOF_NOERRORUI | FOFX_RECYCLEONDELETE | FOFX_EARLYFAILURE)?;
-            let d: IShellItem = SHCreateItemFromParsingName(&HSTRING::from(p.as_path()), None)?;
-            o.DeleteItem(&d, None)?;
-            o.PerformOperations()?;
-            Ok::<_, windows::core::Error>(!o.GetAnyOperationsAborted()?.as_bool() && !p.exists())
-        })
-    })
-    .join();
+mod korb {
+    //! Windows fragt vor jeder Datei nach. Gibt es keinen Papierkorb, wuerde sie endgueltig geloescht; dann sagen wir Nein.
+    //! Ist sie nur zu gross dafuer, erfahren wir das hier nicht. Danach fragt Windows selbst (FOF_WANTNUKEWARNING).
+    use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
+    use windows::core::{implement, Ref, Result, HRESULT, PCWSTR};
+    use windows::Win32::Foundation::E_ABORT;
+    use windows::Win32::UI::Shell::*;
+
+    #[implement(IFileOperationProgressSink)]
+    pub struct Waechter {
+        /// Liegt die Datei danach wirklich im Papierkorb?
+        pub drin: std::sync::Arc<AtomicBool>,
+    }
+    #[rustfmt::skip]
+    #[allow(non_snake_case)]
+    impl IFileOperationProgressSink_Impl for Waechter_Impl {
+        fn PreDeleteItem(&self, wie: u32, _: Ref<IShellItem>) -> Result<()> {
+            if wie & TSF_DELETE_RECYCLE_IF_POSSIBLE.0 as u32 != 0 { Ok(()) } else { Err(E_ABORT.into()) }
+        }
+        fn StartOperations(&self) -> Result<()> { Ok(()) }
+        fn FinishOperations(&self, _: HRESULT) -> Result<()> { Ok(()) }
+        fn PreRenameItem(&self, _: u32, _: Ref<IShellItem>, _: &PCWSTR) -> Result<()> { Ok(()) }
+        fn PostRenameItem(&self, _: u32, _: Ref<IShellItem>, _: &PCWSTR, _: HRESULT, _: Ref<IShellItem>) -> Result<()> { Ok(()) }
+        fn PreMoveItem(&self, _: u32, _: Ref<IShellItem>, _: Ref<IShellItem>, _: &PCWSTR) -> Result<()> { Ok(()) }
+        fn PostMoveItem(&self, _: u32, _: Ref<IShellItem>, _: Ref<IShellItem>, _: &PCWSTR, _: HRESULT, _: Ref<IShellItem>) -> Result<()> { Ok(()) }
+        fn PreCopyItem(&self, _: u32, _: Ref<IShellItem>, _: Ref<IShellItem>, _: &PCWSTR) -> Result<()> { Ok(()) }
+        fn PostCopyItem(&self, _: u32, _: Ref<IShellItem>, _: Ref<IShellItem>, _: &PCWSTR, _: HRESULT, _: Ref<IShellItem>) -> Result<()> { Ok(()) }
+        fn PostDeleteItem(&self, _: u32, _: Ref<IShellItem>, r: HRESULT, dort: Ref<IShellItem>) -> Result<()> { self.drin.store(r.is_ok() && !dort.is_null(), Relaxed); Ok(()) }
+        fn PreNewItem(&self, _: u32, _: Ref<IShellItem>, _: &PCWSTR) -> Result<()> { Ok(()) }
+        fn PostNewItem(&self, _: u32, _: Ref<IShellItem>, _: &PCWSTR, _: &PCWSTR, _: u32, _: HRESULT, _: Ref<IShellItem>) -> Result<()> { Ok(()) }
+        fn UpdateProgress(&self, _: u32, _: u32) -> Result<()> { Ok(()) }
+        fn ResetTimer(&self) -> Result<()> { Ok(()) }
+        fn PauseTimer(&self) -> Result<()> { Ok(()) }
+        fn ResumeTimer(&self) -> Result<()> { Ok(()) }
+    }
+}
+/// Aus dem Papierkorb kommt alles zurueck. Gibt es keinen, passiert nichts. Ist die Datei zu gross dafuer, fragt Windows.
+/// Ok(false): Dort hat jemand Ja gesagt, sie ist endgueltig weg. Wartet auf die Antwort, also nur nebenher aufrufen
+pub fn papierkorb(fenster: isize, p: &Path) -> Result<bool, String> {
+    let drin = Arc::new(AtomicBool::new(false));
+    let r = com(|| unsafe {
+        let o: IFileOperation = CoCreateInstance(&FileOperation, None, CLSCTX_INPROC_SERVER)?;
+        o.SetOperationFlags(FOF_ALLOWUNDO | FOF_NOCONFIRMATION | FOF_WANTNUKEWARNING | FOF_SILENT | FOF_NOERRORUI | FOFX_RECYCLEONDELETE | FOFX_EARLYFAILURE)?;
+        // Ohne geht es auch, dann liegt die Frage nur nicht sicher ueber dem Fenster
+        let _ = o.SetOwnerWindow(HWND(fenster as _));
+        let d: IShellItem = SHCreateItemFromParsingName(&HSTRING::from(p), None)?;
+        let s: IFileOperationProgressSink = korb::Waechter { drin: drin.clone() }.into();
+        o.DeleteItem(&d, &s)?;
+        o.PerformOperations()?;
+        Ok::<_, windows::core::Error>(!o.GetAnyOperationsAborted()?.as_bool() && !p.exists())
+    });
     match r {
-        Ok(Ok(true)) => Ok(()),
-        Ok(Err(e)) if e.message().len() > 3 => Err(format!("Das ließ sich nicht löschen: {}", e.message())),
-        _ => Err("Das ließ sich nicht in den Papierkorb legen.".into()),
+        Ok(true) => Ok(drin.load(Relaxed)),
+        Err(e) if e.code() != E_ABORT && e.code().0 as u32 >> 16 != 0x8027 && e.message().len() > 3 => Err(format!("Das ließ sich nicht löschen: {}", e.message())),
+        // Vom Waechter abgebrochen, in der Frage von Windows, oder von Windows selbst: 0x8027 sind die Fehler beim Verschieben von Dateien
+        _ => Err("Bleibt liegen: zu groß für den Papierkorb, gerade geöffnet, oder das Laufwerk hat keinen.".into()),
     }
 }
 /// Fragt mit dem Fenster von Windows. Wartet, also nur nebenher aufrufen
@@ -110,6 +150,9 @@ pub fn umbenennen(p: &Path, name: &str) -> Result<PathBuf, String> {
     if name.is_empty() {
         return Err("So kann eine Datei nicht heißen.".into());
     }
+    if name.to_lowercase().ends_with(".teil") {
+        return Err("„.teil“ am Ende steht für unfertige Dateien. Nimm bitte einen anderen Namen.".into());
+    }
     let neu = p.with_file_name(format!("{name}.{}", p.extension().unwrap_or_default().to_string_lossy()));
     if neu == p {
         return Ok(neu);
@@ -130,6 +173,28 @@ pub fn daneben(p: &Path, zusatz: &str) -> PathBuf {
 #[cfg(test)]
 mod tests {
     use super::*;
+    /// Von Hand, mit Ordnern in LUNOX_KORB_JA und LUNOX_KORB_NEIN: einer mit Papierkorb, einer ohne, etwa ein Netzpfad
+    #[test]
+    #[ignore]
+    fn papierkorb_echt() {
+        for (wo, ja) in [("LUNOX_KORB_JA", true), ("LUNOX_KORB_NEIN", false)] {
+            let p = PathBuf::from(std::env::var_os(wo).unwrap()).join("lunox-wegwerf.txt");
+            std::fs::write(&p, b"kann weg").unwrap();
+            let r = papierkorb(0, &p);
+            println!("{wo}: {r:?}, noch da: {}", p.exists());
+            assert_eq!((r.ok(), p.exists()), (ja.then_some(true), !ja));
+        }
+    }
+    #[test]
+    fn ohne_papierkorb_wird_nichts_geloescht() {
+        let drin = Arc::new(AtomicBool::new(true));
+        let s: IFileOperationProgressSink = korb::Waechter { drin: drin.clone() }.into();
+        // SAFETY: Der Waechter sieht sich die Datei nicht an, nur wie geloescht wuerde.
+        unsafe { assert!(s.PreDeleteItem(TSF_DELETE_RECYCLE_IF_POSSIBLE.0 as u32, None).is_ok() && s.PreDeleteItem(0, None).is_err()) };
+        // Geloescht, aber es liegt nichts im Papierkorb: Das war endgueltig
+        unsafe { s.PostDeleteItem(0, None, windows::Win32::Foundation::S_OK, None).unwrap() };
+        assert!(!drin.load(Relaxed));
+    }
     #[test]
     fn umbenennen_und_papierkorb() {
         let o = std::env::temp_dir().join(format!("lunox-capture-griff-{}", std::process::id()));
@@ -137,7 +202,7 @@ mod tests {
         let a = o.join("a.mp4");
         std::fs::write(&a, b"1").unwrap();
         std::fs::write(o.join("b.mp4"), b"2").unwrap();
-        assert!(umbenennen(&a, "b").is_err() && umbenennen(&a, " ?. ").is_err());
+        assert!(umbenennen(&a, "b").is_err() && umbenennen(&a, " ?. ").is_err() && umbenennen(&a, "Tor.teil. ").is_err() && a.exists());
         let c = umbenennen(&a, "Mein: Tor").unwrap();
         assert_eq!(c.file_name().unwrap(), "Mein Tor.mp4");
         assert_eq!(umbenennen(&c, "mein tor").unwrap().file_name().unwrap(), "mein tor.mp4");

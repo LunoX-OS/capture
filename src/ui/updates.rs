@@ -162,8 +162,9 @@ impl App {
                 if let Some(t) = chrono::DateTime::from_timestamp(self.eigene.geantwortet, 0).filter(|_| self.arbeit.installiert) {
                     self.z.mittig(c.x, y + 24.0, &t.with_timezone(&chrono::Local).format("Nachgesehen am %d.%m.%Y").to_string(), stil(13.0, 440.0, t3()));
                 }
-                self.z.symbol("haken", pos2(c.x - 74.0, y), 16.0, gut());
-                self.z.links(c.x - 58.0, y, "Auf dem neuesten Stand", stil(14.0, 560.0, t2()));
+                // Haken (16) und Abstand (8) zaehlen beim Mitteln mit
+                let r = self.z.mittig(c.x + 12.0, y, "Auf dem neuesten Stand", stil(14.0, 560.0, t2()));
+                self.z.symbol("haken", pos2(r.left() - 16.0, y), 16.0, gut());
             }
         }
         self.z.zurueck(m);

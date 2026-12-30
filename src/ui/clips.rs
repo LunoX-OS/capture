@@ -36,6 +36,8 @@ pub(super) struct Regal {
     name: Option<(PathBuf, String)>,
     /// Einmal auf Loeschen geklickt: Bis dahin gilt der zweite Klick
     weg: Option<(PathBuf, f64)>,
+    /// Wird gerade geloescht. Das laeuft nebenher, weil Windows dabei etwas fragen kann
+    geht: Option<(PathBuf, Receiver<Result<bool, String>>)>,
     vorher_laut: f32,
     /// So stand es beim letzten Mal, was neu ist, wird gleich gewaehlt
     oben: [Option<PathBuf>; 2],
@@ -57,6 +59,7 @@ impl Regal {
             voll_kommt: None,
             name: None,
             weg: None,
+            geht: None,
             vorher_laut: 80.0,
             oben: [None, None],
         }
@@ -83,8 +86,8 @@ impl App {
             let l = self.liste(nr);
             let erster = l.first().map(|d| d.pfad.clone());
             let da = self.regal.wahl[nr].as_ref().is_some_and(|w| l.iter().any(|d| d.pfad == *w));
-            // Ein neuer Clip kommt gleich nach vorn, ausser man hat sich schon einen anderen ausgesucht
-            let folgt = self.regal.wahl[nr] == self.regal.oben[nr];
+            // Ein neuer Clip kommt gleich nach vorn, ausser man hat sich schon einen anderen ausgesucht oder tippt gerade einen Namen
+            let folgt = self.regal.wahl[nr] == self.regal.oben[nr] && self.regal.name.is_none();
             if !da || folgt && erster != self.regal.oben[nr] {
                 self.regal.wahl[nr] = erster.clone();
                 self.regal.wahl_seit = self.zeit;
@@ -97,9 +100,10 @@ impl App {
     fn waehlen(&mut self, p: &Path) {
         let nr = self.nr();
         if self.regal.wahl[nr].as_deref() != Some(p) {
+            self.name_fertig();
             self.regal.wahl[nr] = Some(p.into());
             self.regal.wahl_seit = self.zeit;
-            (self.regal.name, self.regal.weg) = (None, None);
+            self.regal.weg = None;
         }
     }
     /// Fertige kleine Bilder uebernehmen
@@ -159,6 +163,8 @@ impl App {
             None if self.blatt == Blatt::Clips => self.gewaehlt().map(|d| d.pfad),
             None => None,
         };
+        // Was gerade geloescht wird, darf hier nicht wieder aufgehen
+        let soll = soll.filter(|p| self.regal.geht.as_ref().is_none_or(|g| g.0 != *p));
         if self.regal.spieler.as_ref().map(|s| &s.pfad) != soll.as_ref() {
             self.spieler_weg();
             // Beim Durchblaettern nicht jeden Clip gleich laden
@@ -250,7 +256,7 @@ impl App {
             if nah {
                 ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
             }
-            if let Some(p) = a.interact_pointer_pos().filter(|_| a.is_pointer_button_down_on()) {
+            if let Some(p) = teile::zugriff(ui, &a) {
                 neu = Some(((p.x - self.z.versatz.x - q.left()) / q.width().max(1.0)).clamp(0.0, 1.0)).filter(|k| (k - wert).abs() > 1e-4);
             }
         }
@@ -364,7 +370,7 @@ impl App {
         self.roll.insert(id, ab.clamp((q.bottom() + 16.0 - feld.height()).min(q.top() - 44.0).max(0.0), (q.top() - 44.0).max(0.0)));
     }
     fn gewaehltes_oeffnen(&mut self) {
-        let Some(d) = self.gewaehlt() else { return };
+        let Some(d) = self.fertig_benannt() else { return };
         if self.blatt == Blatt::Clips {
             self.bearbeiten(&d.pfad);
         } else {
@@ -522,6 +528,8 @@ impl App {
         }
         y += 34.0;
         self.namenszeile(ui, &d, Rect::from_min_max(pos2(r.left() + 16.0, y - 17.0), pos2(r.right() - 16.0, y + 17.0)));
+        // Gerade umbenannt: ab hier unter dem neuen Namen
+        let d = self.gewaehlt().unwrap_or(d);
         y += 32.0;
         let mut zeilen = vec![("Aufgenommen", sammlung::wann(d.zeit)), ("Größe", sammlung::groesse(d.bytes))];
         if groesse.0 > 0 {
@@ -537,19 +545,25 @@ impl App {
         let (l, b) = (r.left() + 16.0, r.width() - 32.0);
         let halb = (b - 10.0) * 0.5;
         let u = r.bottom() - 16.0;
-        let loescht = self.regal.weg.as_ref().is_some_and(|w| w.0 == d.pfad && self.zeit < w.1);
+        let bis = self.regal.weg.as_ref().filter(|w| w.0 == d.pfad).map_or(-9.0, |w| w.1);
+        let loescht = self.zeit < bis;
         let q = |links: bool, y: f32| Rect::from_min_size(pos2(if links { l } else { l + halb + 10.0 }, y - 40.0), vec2(halb, 40.0));
         if self.pille(ui, Id::unique("zeigen"), q(true, u), Some("ordner"), "Im Ordner", false, 13.5) && !self.stumm {
-            griff::zeigen(&d.pfad);
+            if let Some(d) = self.fertig_benannt() {
+                griff::zeigen(&d.pfad);
+            }
         }
         if self.pille(ui, Id::unique("weg"), q(false, u), Some("papierkorb"), if loescht { "Wirklich?" } else { "Löschen" }, loescht, 13.5) {
-            if loescht { self.loeschen(&d) } else { self.regal.weg = Some((d.pfad.clone(), self.zeit + 4.0)) }
+            if let Some(d) = self.fertig_benannt() {
+                if teile::bestaetigt(self.zeit, bis) { self.loeschen(&d) } else { self.regal.weg = Some((d.pfad, self.zeit + teile::RUECKFRAGE)) }
+            }
         }
         let gross = Rect::from_min_size(pos2(l, u - 40.0 - 10.0 - 40.0 - 10.0 - 46.0), vec2(b, 46.0));
         if self.pille(ui, Id::unique("kopieren"), Rect::from_min_size(pos2(l, u - 90.0), vec2(b, 40.0)), Some("kopieren"), "Kopieren für Discord", false, 13.5) && !self.stumm {
-            match griff::kopieren(&d.pfad) {
-                Ok(()) => self.hinweisen("Kopiert. In Discord oder im Explorer mit Strg+V einfügen."),
-                Err(e) => self.hinweisen(&e),
+            match self.fertig_benannt().map(|d| griff::kopieren(&d.pfad)) {
+                Some(Ok(())) => self.hinweisen("Kopiert. In Discord oder im Explorer mit Strg+V einfügen."),
+                Some(Err(e)) => self.hinweisen(&e),
+                None => {}
             }
         }
         let (sy, text) = if nr == 0 { ("schere", "Bearbeiten") } else { ("auge", if self.regal.gross { "Wieder klein" } else { "Groß ansehen" }) };
@@ -580,12 +594,24 @@ impl App {
             self.fokus(id);
         }
     }
-    fn umbenennen(&mut self, d: &Datei, name: &str) {
+    /// Ein halb getippter Name geht nicht verloren, wenn man woanders hinklickt. false: Das Umbenennen ging nicht
+    pub(super) fn name_fertig(&mut self) -> bool {
+        let Some((p, text)) = self.regal.name.take() else { return true };
+        let d = self.liste(self.nr()).iter().find(|d| d.pfad == p).cloned();
+        d.is_none_or(|d| self.umbenennen(&d, &text))
+    }
+    /// Das Gewaehlte, schon unter dem Namen, der gerade noch im Feld stand
+    fn fertig_benannt(&mut self) -> Option<Datei> {
+        if self.name_fertig() { self.gewaehlt() } else { None }
+    }
+    fn umbenennen(&mut self, d: &Datei, name: &str) -> bool {
         if name.trim() == d.name || self.stumm {
-            return;
+            return true;
         }
         self.spieler_los(&d.pfad);
-        match griff::umbenennen(&d.pfad, name) {
+        let r = griff::umbenennen(&d.pfad, name);
+        let ging = r.is_ok();
+        match r {
             Ok(neu) => {
                 // Das kleine Bild bleibt, es ist ja derselbe Clip
                 if let Some(k) = self.regal.klein.remove(&d.pfad) {
@@ -608,30 +634,57 @@ impl App {
             Err(e) => self.hinweisen(&e),
         }
         self.sammlung.anstossen();
+        ging
     }
     fn loeschen(&mut self, d: &Datei) {
         self.regal.weg = None;
-        if self.stumm {
+        if self.stumm || self.regal.geht.is_some() {
             return;
         }
         self.spieler_los(&d.pfad);
-        match griff::papierkorb(&d.pfad) {
-            Ok(()) => {
-                let nr = self.nr();
+        let (tx, rx) = channel();
+        let (h, p, w) = (self.griff, d.pfad.clone(), self.wecken.clone());
+        std::thread::spawn(move || {
+            let _ = tx.send(griff::papierkorb(h, &p));
+            w();
+        });
+        self.regal.geht = Some((d.pfad.clone(), rx));
+    }
+    /// Ist das Loeschen durch?
+    pub(super) fn geloescht_holen(&mut self) {
+        let Some((p, r)) = &self.regal.geht else { return };
+        let r = match r.try_recv() {
+            Err(std::sync::mpsc::TryRecvError::Empty) => return,
+            r => r.unwrap_or_else(|_| Err("Das ließ sich nicht löschen.".into())),
+        };
+        let p = p.clone();
+        self.regal.geht = None;
+        match r {
+            Ok(korb) => {
+                // Inzwischen kann eine andere Seite offen sein
+                let nr = self.screenshots.iter().any(|x| x.pfad == p) as usize;
                 let l = self.liste(nr);
-                // Der Naechste in der Reihe rueckt nach
-                let i = l.iter().position(|x| x.pfad == d.pfad).unwrap_or(0);
-                let naechster = l.get(i + 1).or(if i > 0 { l.get(i - 1) } else { None }).map(|x| x.pfad.clone());
-                let rest = Arc::new(l.iter().filter(|x| x.pfad != d.pfad).cloned().collect::<Vec<_>>());
-                if nr == 0 { self.clips = rest } else { self.screenshots = rest }
-                self.regal.wahl[nr] = naechster;
-                self.regal.wahl_seit = self.zeit;
-                self.regal_pflegen();
-                self.hinweisen("Liegt im Papierkorb. Von dort kannst du es zurückholen.");
+                if let Some(i) = l.iter().position(|x| x.pfad == p) {
+                    // Der Naechste in der Reihe rueckt nach
+                    if self.regal.wahl[nr].as_ref() == Some(&p) {
+                        self.regal.wahl[nr] = l.get(i + 1).or(if i > 0 { l.get(i - 1) } else { None }).map(|x| x.pfad.clone());
+                        self.regal.wahl_seit = self.zeit;
+                    }
+                    let rest = Arc::new(l.iter().filter(|x| x.pfad != p).cloned().collect::<Vec<_>>());
+                    if nr == 0 { self.clips = rest } else { self.screenshots = rest }
+                    self.regal_pflegen();
+                }
+                self.hinweisen(if korb { "Liegt im Papierkorb. Von dort kannst du es zurückholen." } else { "Endgültig gelöscht. Für den Papierkorb war es zu groß." });
             }
             Err(e) => self.hinweisen(&e),
         }
         self.sammlung.anstossen();
+    }
+    /// Beim Schliessen: ein Loeschen, das schon laeuft, noch zu Ende bringen. Auf die Frage von Windows warten wir nicht
+    pub(super) fn loeschen_schluss(&mut self) {
+        if let Some((_, r)) = self.regal.geht.take() {
+            let _ = r.recv_timeout(std::time::Duration::from_secs(2));
+        }
     }
     /// Nach dem Ausgeben: der neue Clip ist gewaehlt
     pub(super) fn neuer_clip(&mut self, p: &Path) {
@@ -643,4 +696,63 @@ impl App {
 pub(super) fn einpassen(r: Rect, form: f32) -> Rect {
     let b = r.width().min(r.height() * form);
     Rect::from_center_size(r.center(), vec2(b, b / form.max(0.01)))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn beim_tippen_bleibt_die_auswahl() {
+        let o = std::env::temp_dir().join(format!("lunox-capture-regal-{}", std::process::id()));
+        let mut a = App::neu(egui::Context::default(), Orte { daten: o.join("d"), gemeinsam: o.join("g"), deck: o.join("deck") }, Vec::new(), Arc::new(|| {}), true);
+        fn d(n: &str) -> Datei { Datei { pfad: n.into(), name: n.into(), zeit: SystemTime::UNIX_EPOCH, bytes: 1 } }
+        let mut kommt = |namen: &[&str], tippt: bool| {
+            a.clips = Arc::new(namen.iter().map(|n| d(n)).collect());
+            a.regal.name = tippt.then(|| ("a".into(), "Mein Tor".into()));
+            a.regal_pflegen();
+            a.regal.wahl[0].clone().unwrap()
+        };
+        assert_eq!((kommt(&["a"], false), kommt(&["b", "a"], true)), (PathBuf::from("a"), PathBuf::from("a")));
+        assert_eq!(kommt(&["c", "b"], false), PathBuf::from("c"));
+        assert_eq!(kommt(&["e", "c", "b"], false), PathBuf::from("e"));
+    }
+    #[test]
+    fn ganz_kurzer_klick_auf_die_lautstaerke() {
+        let o = std::env::temp_dir().join(format!("lunox-capture-kurz-{}", std::process::id()));
+        let ctx = egui::Context::default();
+        let mut a = App::neu(ctx.clone(), Orte { daten: o.join("d"), gemeinsam: o.join("g"), deck: o.join("deck") }, Vec::new(), Arc::new(|| {}), true);
+        let m = pos2(125.0, 50.0);
+        let knopf = |pressed| egui::Event::PointerButton { pos: m, button: egui::PointerButton::Primary, pressed, modifiers: Default::default() };
+        let mut wert = 0.8;
+        for (i, events) in [vec![], vec![egui::Event::PointerMoved(m)], vec![knopf(true), knopf(false)], vec![]].into_iter().enumerate() {
+            let roh = egui::RawInput { screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(400.0, 200.0))), time: Some(i as f64 * 0.05), focused: true, events, ..Default::default() };
+            let _ = ctx.run_ui(roh, |ui| {
+                a.z.leeren(1.0);
+                wert = a.ziehleiste(ui, Id::unique("probe-laut"), Rect::from_min_max(pos2(100.0, 47.0), pos2(200.0, 53.0)), wert).unwrap_or(wert);
+            });
+        }
+        assert_eq!(wert, 0.25);
+    }
+    #[test]
+    fn geloescht_wird_nebenher() {
+        let o = std::env::temp_dir().join(format!("lunox-capture-weg-{}", std::process::id()));
+        let mut a = App::neu(egui::Context::default(), Orte { daten: o.join("d"), gemeinsam: o.join("g"), deck: o.join("deck") }, Vec::new(), Arc::new(|| {}), true);
+        a.clips = Arc::new(["a", "b", "c"].map(|n| Datei { pfad: n.into(), name: n.into(), zeit: SystemTime::UNIX_EPOCH, bytes: 1 }).to_vec());
+        a.regal_pflegen();
+        // Klick auf „b“, dann die Antwort: Was ist gewaehlt, wie viele sind noch da, was steht oben?
+        let mut fertig = |r: Result<bool, String>| {
+            let (tx, rx) = channel();
+            a.regal.wahl[0] = Some("b".into());
+            a.regal.geht = Some(("b".into(), rx));
+            a.geloescht_holen();
+            a.spieler_pflegen();
+            assert!(a.regal.geht.is_some() && a.regal.spieler.is_none() && a.clips.len() == 3);
+            tx.send(r).unwrap();
+            a.geloescht_holen();
+            assert!(a.regal.geht.is_none());
+            (a.regal.wahl[0].clone().unwrap(), a.clips.len(), a.hinweis.clone().unwrap().0.contains("Liegt im Papierkorb"))
+        };
+        assert_eq!(fertig(Err("Bleibt liegen".into())), ("b".into(), 3, false));
+        assert_eq!(fertig(Ok(true)), ("c".into(), 2, true));
+    }
 }

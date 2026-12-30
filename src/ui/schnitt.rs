@@ -5,8 +5,20 @@ use super::*;
 use crate::film::ausgabe::Ausgabe;
 use crate::film::{Decke, Form, Plan, DECKEN_MAX};
 
+/// „1:07,4“. Erst runden, dann teilen, sonst steht da „0:60,0“
+fn genau(t: f64) -> String {
+    let z = (t * 10.0).round() as u64;
+    format!("{}:{:02},{}", z / 600, z / 10 % 60, z % 10)
+}
 /// Kuerzer darf ein Clip nicht werden
 const KURZ: f64 = 0.5;
+/// Neuer Anfang bei `t`. Ist der ganze Clip kuerzer als `KURZ`, bleibt er bei null
+fn neuer_anfang(t: f64, bis: f64) -> f64 {
+    t.min(bis - KURZ).max(0.0)
+}
+fn neues_ende(t: f64, von: f64, dauer: f64) -> f64 {
+    t.max(von + KURZ).min(dauer)
+}
 
 #[derive(Clone, Copy)]
 enum Zug {
@@ -48,6 +60,18 @@ pub(super) struct Schnitt {
     offen: bool,
     weg: f64,
 }
+impl Schnitt {
+    /// Einen Schritt zurueck. Was gespeichert ist, sieht danach anders aus, also gilt es nicht mehr als gespeichert
+    fn rueckgaengig(&mut self) {
+        if let Some(p) = self.davor.pop() {
+            (self.plan, self.wahl, self.regung) = (Some(p), None, -9.0);
+            (self.offen, self.fertig) = (true, None);
+        }
+    }
+    fn ungespeichert(&self) -> bool {
+        self.offen && self.fertig.is_none() || self.ausgabe.is_some()
+    }
+}
 
 impl App {
     pub fn ersten_bearbeiten(&mut self) {
@@ -61,10 +85,19 @@ impl App {
         self.filter_seit = self.zeit;
         self.spieler_halten();
     }
+    /// Fragt einmal nach, bevor etwas Ungespeichertes verloren geht: „Zurück“ heisst dann „Verwerfen?“
+    pub(super) fn schnitt_darf_weg(&mut self) -> bool {
+        let zeit = self.zeit;
+        let Some(s) = self.schnitt.as_mut().filter(|s| s.ungespeichert() && !teile::bestaetigt(zeit, s.weg)) else { return true };
+        s.weg = zeit + teile::RUECKFRAGE;
+        false
+    }
     /// Zurueck zur Sammlung. Eine laufende Ausgabe wird abgebrochen
     pub(super) fn schnitt_verlassen(&mut self) {
         let Some(s) = self.schnitt.take() else { return };
         self.schnitt_abbrechen(s);
+        // „Noch nicht gespeichert“ stimmt jetzt nicht mehr
+        self.hinweis = None;
         self.regal.streifen = None;
         self.filter_seit = self.zeit;
         self.spieler_weg();
@@ -113,25 +146,27 @@ impl App {
                 s.px = px;
             }
         }
-        let (name, offen, weg) = (s.name.clone(), s.offen && s.fertig.is_none(), s.weg);
+        let (name, offen, weg) = (s.name.clone(), s.ungespeichert(), s.weg);
+        // Was jetzt gespeichert wird, steht fest. Aenderungen waeren nicht in der Datei
+        let gibt_aus = s.ausgabe.is_some();
         let k = self.auftritt(t0, 0);
         let m = self.z.mit(k, vec2(0.0, 10.0 * (1.0 - k)));
         let fragt = offen && self.zeit < weg;
         let q = Rect::from_min_size(pos2(r.left() + 16.0, r.top() + 14.0), vec2(if fragt { 150.0 } else { 104.0 }, 36.0));
         let mut zurueck = self.pille(ui, Id::unique("schnitt-zurueck"), q, Some("zurueck"), if fragt { "Verwerfen?" } else { "Zurück" }, fragt, 13.5);
-        zurueck |= !self.schrieb && ui.input(|i| i.key_pressed(egui::Key::Escape));
+        // Gehaltenes Esc wiederholt sich, das ist keine Antwort auf die Rueckfrage
+        zurueck |= !self.schrieb && ui.input(|i| i.events.iter().any(|e| matches!(e, egui::Event::Key { key: egui::Key::Escape, pressed: true, repeat: false, .. })));
         self.z.text_in(pos2(q.right() + 18.0, r.top() + 32.0), Align2::LEFT_CENTER, &name, stil(16.0, 620.0, kopf()), r.right() - 150.0 - q.right(), 1);
-        let kann = self.schnitt.as_ref().is_some_and(|s| !s.davor.is_empty());
+        let alt_tot = self.tot;
+        self.tot |= gibt_aus;
+        let kann = !gibt_aus && self.schnitt.as_ref().is_some_and(|s| !s.davor.is_empty());
         let m2 = self.z.mit(if kann { 1.0 } else { 0.4 }, Vec2::ZERO);
         let mut rueck = self.rund(ui, Id::unique("schnitt-rueck"), pos2(r.right() - 34.0, r.top() + 32.0), 36.0, "rueck", false);
-        rueck |= !self.schrieb && ui.input(|i| i.modifiers.command && i.key_pressed(egui::Key::Z));
+        // Nicht mitten im Ziehen: Danach haette die Maus eine andere Stelle am Haken
+        rueck |= !self.schrieb && ui.input(|i| i.modifiers.command && i.key_pressed(egui::Key::Z) && !i.pointer.any_down());
         self.z.zurueck(m2);
-        if rueck {
-            if let Some(s) = &mut self.schnitt {
-                if let Some(p) = s.davor.pop() {
-                    (s.plan, s.wahl, s.regung) = (Some(p), None, -9.0);
-                }
-            }
+        if let Some(s) = self.schnitt.as_mut().filter(|_| rueck && kann) {
+            s.rueckgaengig();
         }
         self.z.linie(pos2(r.left() + 14.0, r.top() + 62.0), pos2(r.right() - 14.0, r.top() + 62.0), 1.0, fein(0.08));
         let unten = r.bottom() - 166.0;
@@ -139,14 +174,9 @@ impl App {
         self.zeitleiste(ui, Rect::from_min_max(pos2(r.left() + 16.0, unten), pos2(r.right() - 16.0, r.bottom() - 14.0)));
         self.z.zurueck(m);
         self.schnitt_tasten(ui);
-        if zurueck {
-            if offen && !fragt {
-                if let Some(s) = &mut self.schnitt {
-                    s.weg = self.zeit + 4.0;
-                }
-            } else {
-                self.schnitt_verlassen();
-            }
+        self.tot = alt_tot;
+        if zurueck && self.schnitt_darf_weg() {
+            self.schnitt_verlassen();
         }
     }
     fn schnitt_tasten(&mut self, ui: &egui::Ui) {
@@ -169,12 +199,12 @@ impl App {
         let Some(vorher) = s.plan.clone() else { return };
         let mut p = vorher.clone();
         if t(K::A) {
-            p.von = zeit.clamp(0.0, p.bis - KURZ);
+            p.von = neuer_anfang(zeit, p.bis);
         }
         if t(K::E) {
-            p.bis = zeit.clamp(p.von + KURZ, s.dauer);
+            p.bis = neues_ende(zeit, p.von, s.dauer);
         }
-        if t(K::Delete) {
+        if t(K::Delete) && !ui.input(|i| i.pointer.any_down()) {
             if let Some(i) = s.wahl.take().filter(|i| *i < p.decken.len()) {
                 p.decken.remove(i);
             }
@@ -242,8 +272,10 @@ impl App {
                 ui.ctx().set_cursor_icon(c);
             }
             let druck = ui.input(|i| i.pointer.press_origin()).map(|m| m - v);
-            if a.drag_started() {
-                if let Some(o) = druck {
+            // Stellen lassen sich schon nach 6 Punkten ziehen, fuer egui ist es da vielleicht noch ein Klick
+            let (haelt, zog) = (a.is_pointer_button_down_on(), self.schnitt.as_ref().is_some_and(|s| s.zug.is_some()));
+            if haelt && !zog {
+                if let Some(o) = druck.filter(|o| maus.is_some_and(|m| m.distance(*o) > 6.0)) {
                     let zug = if neue && p.decken.len() < DECKEN_MAX {
                         let u = her(o);
                         p.decken.push(Decke { r: [u[0].clamp(0.0, 1.0), u[1].clamp(0.0, 1.0), 0.0, 0.0], von: 0.0, bis: f64::MAX });
@@ -252,7 +284,7 @@ impl App {
                     } else if let Some((i, k)) = unter(o) {
                         wahl_neu = Some(i);
                         Some(Zug::Decke(i, k, plan.decken[i].r))
-                    } else if verschiebbar {
+                    } else if verschiebbar && a.dragged() {
                         Some(Zug::Mitte([b[0] + b[2] * 0.5, b[1] + b[3] * 0.5]))
                     } else {
                         None
@@ -280,7 +312,7 @@ impl App {
                     }
                 }
             }
-            if a.drag_stopped() {
+            if zog && !haelt {
                 if let Some(s) = &mut self.schnitt {
                     if let Some(Zug::Neu(i, _)) = s.zug.take() {
                         // Nur ein Zucken: Das wird keine Stelle, der naechste Zug zaehlt
@@ -293,7 +325,7 @@ impl App {
                     }
                 }
             }
-            if a.clicked() {
+            if a.clicked() && !zog {
                 let u = maus.and_then(unter);
                 klick = u.is_none() && wahl.is_none() && !neue;
                 wahl_neu = u.map(|u| u.0);
@@ -346,7 +378,6 @@ impl App {
         if self.rund(ui, Id::unique("schnitt-spielen"), pos2(r.left() + 22.0, y), 42.0, if laeuft { "pause9" } else { "medien" }, true) {
             self.spielen_umschalten();
         }
-        let genau = |t: f64| format!("{}:{:04.1}", t as u64 / 60, t % 60.0).replace('.', ",");
         let x = self.z.links(r.left() + 58.0, y, &genau(zeit), stil(16.0, 640.0, t1())).right();
         let rest = plan.bis - plan.von;
         self.z.links(x + 14.0, y, &format!("Länge {}", genau(rest)), stil(13.0, 480.0, t3()));
@@ -356,7 +387,7 @@ impl App {
         for (i, (text, vor)) in [("Anfang hier", true), ("Ende hier", false)].into_iter().enumerate() {
             let q = Rect::from_min_size(pos2(mitte - 112.0 + i as f32 * 116.0, y - 16.0), vec2(108.0, 32.0));
             if self.pille(ui, Id::unique(("hier", i)), q, None, text, false, 12.5) {
-                if vor { p.von = zeit.clamp(0.0, p.bis - KURZ) } else { p.bis = zeit.clamp(p.von + KURZ, dauer) }
+                if vor { p.von = neuer_anfang(zeit, p.bis) } else { p.bis = neues_ende(zeit, p.von, dauer) }
             }
         }
 
@@ -398,8 +429,8 @@ impl App {
             if let (Some((m, _)), Some(g)) = (zieht, neuer_griff) {
                 let t = ((m.x - bahn.left()) / bahn.width()).clamp(0.0, 1.0) as f64 * dauer;
                 let t = match (g, gewaehlt) {
-                    (Griff::Von, _) => { p.von = t.min(p.bis - KURZ).max(0.0); p.von }
-                    (Griff::Bis, _) => { p.bis = t.max(p.von + KURZ).min(dauer); p.bis }
+                    (Griff::Von, _) => { p.von = neuer_anfang(t, p.bis); p.von }
+                    (Griff::Bis, _) => { p.bis = neues_ende(t, p.von, dauer); p.bis }
                     (Griff::DeckeVon, Some((i, d))) => { p.decken[i].von = if t < 0.05 { 0.0 } else { t.min(d.bis.min(dauer) - 0.1) }; p.decken[i].von }
                     (Griff::DeckeBis, Some((i, d))) => { p.decken[i].bis = if t > dauer - 0.05 { f64::MAX } else { t.max(d.von + 0.1) }; p.decken[i].bis.min(dauer) }
                     _ => t,
@@ -591,6 +622,7 @@ impl App {
                 match a.ergebnis() {
                     Ok(c) => {
                         (s.fertig, s.offen) = (Some(c.pfad.clone()), false);
+                        self.hinweis = None;
                         self.neuer_clip(&c.pfad);
                         self.klang(crate::klang::Ton::Klack);
                     }
@@ -659,13 +691,14 @@ fn aus_ecken(a: [f32; 2], b: [f32; 2]) -> [f32; 4] {
 }
 /// `k`: welche Kante, (0, 0) verschiebt das Ganze
 fn gezogen(alt: [f32; 4], k: (i8, i8), dx: f32, dy: f32) -> [f32; 4] {
+    // Kein `clamp`: Durch Rundung kann die Obergrenze ein Haar unter der Untergrenze liegen, dann stuerzt es ab
     if k == (0, 0) {
-        return [(alt[0] + dx).clamp(0.0, 1.0 - alt[2]), (alt[1] + dy).clamp(0.0, 1.0 - alt[3]), alt[2], alt[3]];
+        return [(alt[0] + dx).min(1.0 - alt[2]).max(0.0), (alt[1] + dy).min(1.0 - alt[3]).max(0.0), alt[2], alt[3]];
     }
     const MIN: f32 = 0.01;
     let achse = |ab: f32, lang: f32, seite: i8, d: f32| match seite {
-        -1 => { let n = (ab + d).clamp(0.0, ab + lang - MIN); (n, ab + lang - n) }
-        1 => (ab, (lang + d).clamp(MIN, 1.0 - ab)),
+        -1 => { let n = (ab + d).min(ab + lang - MIN).max(0.0); (n, ab + lang - n) }
+        1 => (ab, (lang + d).min(1.0 - ab).max(MIN)),
         _ => (ab, lang),
     };
     let ((x, b), (y, h)) = (achse(alt[0], alt[2], k.0, dx), achse(alt[1], alt[3], k.1, dy));
@@ -682,5 +715,39 @@ mod tests {
         nah(gezogen([0.1, 0.1, 0.2, 0.2], (0, 0), -0.5, 2.0), [0.0, 0.8, 0.2, 0.2]);
         nah(gezogen([0.1, 0.1, 0.2, 0.2], (-1, 1), 0.5, 0.1), [0.29, 0.1, 0.01, 0.3]);
         nah(gezogen([0.1, 0.1, 0.2, 0.2], (1, 0), 2.0, 2.0), [0.1, 0.1, 0.9, 0.2]);
+        // Ganz am Rand und so klein wie moeglich
+        nah(gezogen([0.99, 0.0, 0.01, 0.0099], (1, -1), 0.5, -0.5), [0.99, 0.0, 0.01, 0.0099]);
+        nah(gezogen([0.0, 0.0, 1.0000001, 1.0], (0, 0), 0.5, 0.5), [0.0, 0.0, 1.0, 1.0]);
+    }
+    #[test]
+    fn nichts_geht_ungefragt_verloren() {
+        let o = std::env::temp_dir().join(format!("lunox-capture-schnitt-{}", std::process::id()));
+        let mut a = App::neu(egui::Context::default(), Orte { daten: o.join("d"), gemeinsam: o.join("g"), deck: o.join("deck") }, Vec::new(), Arc::new(|| {}), true);
+        a.bearbeiten(Path::new("a.mp4"));
+        // Nichts geaendert: gleich weg. Gespeichert und dann zurueckgenommen: Das ist wieder offen
+        assert!(a.schnitt_darf_weg());
+        let s = a.schnitt.as_mut().unwrap();
+        (s.plan, s.fertig) = (Some(Plan::neu(9.0)), Some("b.mp4".into()));
+        s.davor.push(Plan::neu(5.0));
+        s.rueckgaengig();
+        assert!(s.plan == Some(Plan::neu(5.0)) && s.fertig.is_none() && s.ungespeichert());
+        a.zeit = 10.0;
+        assert!(!a.schnitt_darf_weg());
+        a.zeit = 10.3;
+        assert!(!a.schnitt_darf_weg());
+        a.zeit = 11.5;
+        assert!(a.schnitt_darf_weg());
+        // Das Fenster fragt genauso
+        assert!(!a.darf_zu(50.0) && a.darf_zu(52.0));
+    }
+    #[test]
+    fn zeiten_laufen_nicht_ueber() {
+        assert_eq!((genau(59.97), genau(7.04), genau(67.4)), ("1:00,0".into(), "0:07,0".into(), "1:07,4".into()));
+    }
+    #[test]
+    fn schneiden_auch_bei_ganz_kurzen_clips() {
+        assert_eq!((neuer_anfang(0.2, 0.3), neues_ende(0.1, 0.0, 0.3)), (0.0, 0.3));
+        assert_eq!((neuer_anfang(4.8, 5.0), neues_ende(1.2, 1.0, 9.0)), (4.5, 1.5));
+        assert_eq!((neuer_anfang(2.0, 5.0), neues_ende(4.0, 1.0, 9.0)), (2.0, 4.0));
     }
 }

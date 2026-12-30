@@ -51,9 +51,12 @@ struct Spur {
 /// Was gilt, wenn bei einer Probe nichts dabeisteht: Dauer, Groesse, Merkmale. Je Spur.
 type Vorgaben = BTreeMap<u32, [u64; 3]>;
 
+/// Mehr Proben hat kein Stueck, es sind immer nur Sekunden. Steht dort mehr, ist die Zahl kaputt und wuerde den Speicher fuellen
+const PROBEN_MAX: u32 = 1_000_000;
+
 /// Liest ein `moof`, das bei `ab` liegt. None: nicht zu gebrauchen
 fn stueck(moof: &[u8], ab: u64, ende: u64, vor: &Vorgaben) -> Option<Vec<(u32, Spur)>> {
-    let mut alle = Vec::new();
+    let (mut alle, mut rest) = (Vec::new(), PROBEN_MAX);
     for (_, traf) in kisten(moof).filter(|k| k.0 == b"traf") {
         let mut k = Zeiger(finde(traf, b"tfhd")?);
         let (art, id) = (k.zahl(4)?, k.zahl(4)? as u32);
@@ -65,6 +68,7 @@ fn stueck(moof: &[u8], ab: u64, ende: u64, vor: &Vorgaben) -> Option<Vec<(u32, S
         for (_, trun) in kisten(traf).filter(|k| k.0 == b"trun") {
             let mut t = Zeiger(trun);
             let (art, n) = (t.zahl(4)?, t.zahl(4)? as u32);
+            rest = rest.checked_sub(n)?;
             if let Some(o) = t.wenn(art & 1 != 0, 4)? {
                 wo = basis.checked_add_signed(o as u32 as i32 as i64)?;
             }
@@ -147,11 +151,13 @@ fn takt(k: &[u8]) -> Option<u64> {
     Zeiger(k.get(if *k.first()? == 1 { 20 } else { 12 }..)?).zahl(4).filter(|t| *t > 0)
 }
 /// Baut eine Spur nach. Alles bleibt, nur Dauer und Tabellen sind neu.
-fn spur_neu(b: &[u8], s: &Spur, dauer: u64) -> Vec<u8> {
+/// `tiefe`: 0 in `trak`, 1 in `mdia`, 2 in `minf`. Tiefer geht es nie, auch wenn eine kaputte Datei das behauptet
+fn spur_neu(b: &[u8], s: &Spur, dauer: u64, tiefe: usize) -> Vec<u8> {
     kisten(b)
         .flat_map(|(art, k)| {
             let neu = match art {
-                b"mdia" | b"minf" => spur_neu(k, s, dauer),
+                b"mdia" if tiefe == 0 => spur_neu(k, s, dauer, 1),
+                b"minf" if tiefe == 1 => spur_neu(k, s, dauer, 2),
                 b"tkhd" => mit_dauer(k, 20, dauer),
                 b"mdhd" => mit_dauer(k, 16, s.dauer()),
                 b"stbl" => [kiste(b"stsd", finde(k, b"stsd").unwrap_or_default()), s.tabellen()].concat(),
@@ -177,7 +183,7 @@ fn verzeichnis(alt: &[u8], spuren: &BTreeMap<u32, Spur>) -> Option<Vec<u8>> {
                 let Some(s) = spuren.get(&spur_id(k)?).filter(|s| !s.proben.is_empty()) else { continue };
                 let d = (s.dauer() as u128 * film as u128 / takt(finde(finde(k, b"mdia")?, b"mdhd")?)? as u128) as u64;
                 laengste = d.max(laengste);
-                rest.extend(kiste(art, &spur_neu(k, s, d)));
+                rest.extend(kiste(art, &spur_neu(k, s, d, 0)));
             }
             _ => rest.extend(kiste(art, k)),
         }
@@ -332,6 +338,13 @@ mod tests {
         (r, c.into_inner())
     }
     #[test]
+    fn endlos_verschachtelt_bleibt_wie_es_ist() {
+        // Von innen nach aussen, 100000 Kisten ineinander
+        let n = 100_000u32;
+        let b: Vec<u8> = (1..=n).rev().flat_map(|i| [&(i * 8).to_be_bytes()[..], b"mdia"].concat()).collect();
+        assert_eq!(spur_neu(&b, &Spur::default(), 1, 0), b);
+    }
+    #[test]
     fn aus_stuecken_wird_eine_mp4() {
         let d = datei();
         let (gut, neu) = um(&d);
@@ -376,6 +389,10 @@ mod tests {
             }
         }
         assert_eq!((um(b"").0, um(&[0; 64]).0, um(&[kiste(b"ftyp", b"mp42"), kiste(b"mdat", &[1; 90])].concat()).0), (false, false, false));
+        // Eine kaputte Anzahl ohne Angaben je Probe: Was davor kam, bleibt
+        let trun = kiste(b"trun", &zahlen(&[0, u32::MAX]));
+        let moof = kiste(b"moof", &kiste(b"traf", &[kiste(b"tfhd", &zahlen(&[0, 1])), trun].concat()));
+        assert_eq!(um(&[&d[..], &moof, &kiste(b"mdat", &[1; 90])].concat()), um(&d));
         // Abgestuerzt, waehrend das neue Verzeichnis geschrieben wurde
         assert_eq!(um(&[&d[..], &kiste(b"moov", &[0; 90])].concat()), um(&d));
     }

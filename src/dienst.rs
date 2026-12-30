@@ -1,7 +1,7 @@
 //! Der stille Teil: Symbol neben der Uhr, Tastenkuerzel, Clip-Vorrat. Kein grosses Fenster, keine Grafik, damit im Spiel nichts davon zu merken ist.
 //! Das Fenster ist ein eigener Prozess und verschwindet beim Schliessen ganz aus dem Speicher.
 
-use crate::aufnahme::{mp4::retten, Aufnahme, Clip, Erg, Lang, Mitschnitt, Quelle, Ton, Vorgabe};
+use crate::aufnahme::{mp4::retten, Aufnahme, Clip, Erg, Lang, Mitschnitt, Quelle, Rate, Ton, Vorgabe};
 use crate::einstellungen::{dateiname, Einstellungen};
 use crate::daten::Orte;
 use crate::name::{KENNUNG, NAME};
@@ -95,6 +95,8 @@ struct Dienst {
     geaendert: Option<SystemTime>,
     lauf: Option<Lauf>,
     lang: Option<Mitschnitt>,
+    /// Waehrend der langen Aufnahme umgestellt: Danach faengt der Vorrat mit den neuen Einstellungen an
+    veraltet: bool,
     zuletzt_vorn: Instant,
     /// Nach einem Fehler nicht jede halbe Sekunde neu versuchen
     pause: Option<Instant>,
@@ -184,6 +186,7 @@ pub fn laufen(orte: Orte, mit: Vec<String>, still: bool) -> Erg<()> {
             geaendert: None,
             lauf: None,
             lang: None,
+            veraltet: false,
             zuletzt_vorn: Instant::now(),
             pause: None,
             gesagt: false,
@@ -375,19 +378,12 @@ impl Dienst {
     }
     fn starten(&mut self, spiel: Option<Spiel>) -> Lauf {
         self.stand.fehler.clear();
+        self.veraltet = false;
         let e = &self.e;
-        let (quelle, ton, groesse) = match &spiel {
-            Some(s) => (Quelle::Fenster(s.fenster), Ton::Programm(s.pid), s.groesse),
-            None => unsafe {
-                let m = MonitorFromWindow(GetForegroundWindow(), MONITOR_DEFAULTTOPRIMARY);
-                let mut i = windows::Win32::Graphics::Gdi::MONITORINFO { cbSize: 40, ..Default::default() };
-                let _ = windows::Win32::Graphics::Gdi::GetMonitorInfoW(m, &mut i);
-                let r = i.rcMonitor;
-                (Quelle::Schirm(m.0 as isize), Ton::Alles, ((r.right - r.left) as u32, (r.bottom - r.top) as u32))
-            },
+        let (quelle, ton) = match &spiel {
+            Some(s) => (Quelle::Fenster(s.fenster), Ton::Programm(s.pid)),
+            None => (Quelle::Schirm(unsafe { MonitorFromWindow(GetForegroundWindow(), MONITOR_DEFAULTTOPRIMARY) }.0 as isize), Ton::Alles),
         };
-        let hoehe = if e.hoehe == 0 { 2160 } else { e.hoehe };
-        let k = (hoehe as f64 / groesse.1.max(1) as f64).min(1.0);
         let ton = match e.ton.as_str() {
             "aus" => Ton::Aus,
             "alles" => Ton::Alles,
@@ -395,9 +391,9 @@ impl Dienst {
         };
         let v = Vorgabe {
             quelle,
-            hoehe,
+            hoehe: if e.hoehe == 0 { 2160 } else { e.hoehe },
             fps: e.fps,
-            mbit: e.mbit((groesse.0 as f64 * k) as u32, (groesse.1 as f64 * k) as u32),
+            rate: Rate::Guete(e.guete),
             // Fuer eine lange Aufnahme allein braucht es keinen Vorrat
             sekunden: if spiel.is_some() && e.vorrat { e.sekunden } else { 3 },
             ton,
@@ -410,9 +406,13 @@ impl Dienst {
         let alt = std::mem::replace(&mut self.e, neu);
         let e = &self.e;
         let gleich = |a: &Einstellungen| (a.vorrat, a.sekunden, a.hoehe, a.fps, a.guete, a.ton.clone(), a.mikro, a.zeiger, a.spiele.clone(), a.keine_spiele.clone());
-        if gleich(&alt) != gleich(e) && self.lang.is_none() {
-            self.lauf = None;
-            self.pause = None;
+        if gleich(&alt) != gleich(e) {
+            if self.lang.is_some() {
+                self.veraltet = true;
+            } else {
+                self.lauf = None;
+                self.pause = None;
+            }
         }
         if alt.autostart != self.e.autostart && !ist_probe() {
             if let Err(e) = autostart::autostart_setzen(KENNUNG, self.e.autostart) {
@@ -523,7 +523,8 @@ impl Dienst {
     fn lang_beenden(&mut self) {
         let Some(l) = self.lang.take() else { return };
         // Der Bildschirm wurde nur dafuer aufgenommen. Er endet erst, wenn die Datei fertig ist.
-        let lauf = self.lauf.take_if(|l| l.spiel.is_none());
+        let veraltet = std::mem::take(&mut self.veraltet);
+        let lauf = self.lauf.take_if(|l| veraltet || l.spiel.is_none());
         self.nebenher(
             move || {
                 let r = l.stopp();
@@ -642,8 +643,13 @@ impl Dienst {
         thread_local!(static ZULETZT: RefCell<Stand> = RefCell::default());
         if immer || alt != self.stand || ZULETZT.with_borrow(|z| *z != self.stand) {
             let _ = std::fs::create_dir_all(&self.daten);
-            let _ = std::fs::write(self.daten.join("lage.json"), serde_json::to_vec(&self.stand).unwrap_or_default());
-            ZULETZT.set(self.stand.clone());
+            // Erst daneben: Auf einer vollen Platte bliebe sonst eine leere Datei, und das Fenster hielte die Aufnahme fuer beendet
+            let neu = self.daten.join("lage.neu");
+            if std::fs::write(&neu, serde_json::to_vec(&self.stand).unwrap_or_default()).and_then(|_| std::fs::rename(&neu, self.daten.join("lage.json"))).is_ok() {
+                ZULETZT.set(self.stand.clone());
+            } else {
+                let _ = std::fs::remove_file(neu);
+            }
         }
     }
     fn schluss(&mut self) {

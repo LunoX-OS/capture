@@ -40,7 +40,7 @@ fn main() {
     let ordner = std::env::var("CARGO_MANIFEST_DIR").unwrap();
     let symbol = format!("{ordner}\\res\\symbol.ico").replace('\\', "\\\\");
     let ruhe = symbol.replace("symbol.ico", "symbol-ruhe.ico");
-    let v = std::env::var("CARGO_PKG_VERSION").unwrap();
+    let v = format!("{a}.{b}.{c}.{e}");
     let rc = format!(
         r#"1 ICON "{symbol}"
 2 ICON "{ruhe}"

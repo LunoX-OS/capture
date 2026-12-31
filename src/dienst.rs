@@ -7,7 +7,7 @@ use crate::daten::Orte;
 use crate::name::{KENNUNG, NAME};
 use crate::spiel::{vorne, Spiel};
 use crate::tasten::Taste;
-use crate::{autostart, hinweis, knips};
+use crate::{autostart, hinweis, knips, schnippen};
 use serde::{Deserialize, Serialize};
 use std::cell::RefCell;
 use std::path::{Path, PathBuf};
@@ -210,6 +210,7 @@ pub fn laufen(orte: Orte, mit: Vec<String>, still: bool) -> Erg<()> {
             }
         }
         if !ist_probe() {
+            schnippen::heilen();
             // Lief bis eben noch die vorige Fassung, ist ihre Datei erst jetzt frei
             std::thread::spawn(|| {
                 std::thread::sleep(Duration::from_secs(5));

@@ -1,6 +1,7 @@
 //! Einstellungen: Aufnahme, Screenshots, Tasten, der Look und das Programm selbst.
 
 use super::*;
+use crate::schnippen;
 use crate::tasten::Taste as Kuerzel;
 
 pub(super) const REITER: [&str; 7] = ["Aufnahme", "Screenshots", "Tasten", "Look", "Hintergrund", "Feinheiten", "Programm"];
@@ -25,6 +26,8 @@ pub(super) struct Seite {
     /// Offene Liste laufender Programme: fuer „immer“ (0) oder „nie“ (1)
     suche: Option<(usize, Vec<String>)>,
     ordner: Option<Receiver<Option<PathBuf>>>,
+    /// Win+Umschalt+S: wann nachgesehen, angemeldet, in Windows ausgewaehlt
+    schnippen: Option<(f64, bool, bool)>,
 }
 
 fn feld_von(e: &mut Einstellungen, i: usize) -> &mut String {
@@ -194,7 +197,7 @@ impl App {
             let q = Rect::from_min_size(pos2(feld.left(), *y), vec2(feld.width(), 62.0));
             self.posten(q, name, "");
             *y += 62.0;
-            self.z.text_in(pos2(q.left() + 8.0, q.center().y + 18.0), Align2::LEFT_CENTER, &satz, stil(12.0, 440.0, if belegt || einwand.is_some() { wichtig() } else { t3() }), q.width() * 0.6, 1);
+            self.z.text_in(pos2(q.left() + 8.0, q.center().y + 18.0), Align2::LEFT_CENTER, &satz, stil(12.0, 440.0, if belegt || einwand.is_some() { warnung() } else { t3() }), q.width() * 0.6, 1);
             let m = q.center().y;
             let knopf = Rect::from_min_size(pos2(q.right() - 104.0, m - 17.0), vec2(100.0, 34.0));
             if self.pille(ui, Id::unique(("kuerzel", i)), knopf, None, if nimmt { "Abbrechen" } else { "Ändern" }, nimmt, 13.0) {
@@ -224,6 +227,42 @@ impl App {
         *y += 14.0;
         self.z.text_in(pos2(feld.left() + 8.0, *y), Align2::LEFT_TOP, "Das Kreuz schaltet eine Taste aus. Escape bricht das Aufnehmen einer neuen Taste ab.", stil(12.5, 440.0, t3()), feld.width() - 16.0, 2);
         *y += 30.0;
+        self.s_schnippen(ui, feld, y);
+    }
+    fn s_schnippen(&mut self, ui: &egui::Ui, feld: Rect, y: &mut f32) {
+        let (seit, mut an, mut gewaehlt) = self.seite.schnippen.unwrap_or((-9.0, false, false));
+        if !self.stumm && self.zeit - seit > 1.0 {
+            (an, gewaehlt) = schnippen::stand();
+            self.seite.schnippen = Some((self.zeit, an, gewaehlt));
+        }
+        self.s_titel(feld, y, "Taste von Windows");
+        let satz = match (an, gewaehlt) {
+            (false, _) => "Öffnet Lunox Capture statt des Snipping Tools",
+            (_, false) => "Gleich fertig, die Auswahl in Windows fehlt noch",
+            _ => "Öffnet Lunox Capture. Video und Text bleiben beim Snipping Tool",
+        };
+        let vorher = an;
+        self.s_schalter(ui, feld, y, "Win + Umschalt + S", satz, &mut an);
+        if an != vorher {
+            match if self.stumm { Ok(()) } else { schnippen::setzen(an) } {
+                Ok(()) => {
+                    if an && !self.stumm {
+                        schnippen::waehlen();
+                    } else if gewaehlt {
+                        self.hinweisen("Windows fragt vielleicht einmal, womit es ab jetzt Screenshots macht.");
+                    }
+                    self.seite.schnippen = Some((self.zeit, an, false));
+                }
+                Err(e) => self.hinweisen(&e),
+            }
+        }
+        if vorher && !gewaehlt {
+            let q = self.s_zeile(feld, y, "In Windows auswählen", "Dort „MS-SCREENCLIP“ anklicken und Lunox Capture nehmen");
+            let k = Rect::from_min_size(pos2(q.right() - 104.0, q.center().y - 17.0), vec2(100.0, 34.0));
+            if self.pille(ui, Id::unique("schnippen"), k, None, "Öffnen", false, 13.0) && !self.stumm {
+                schnippen::waehlen();
+            }
+        }
     }
     fn s_programm(&mut self, ui: &egui::Ui, feld: Rect, y: &mut f32, e: &mut Einstellungen) {
         self.s_titel(feld, y, "Verhalten");

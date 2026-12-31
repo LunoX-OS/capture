@@ -75,19 +75,34 @@ impl App {
     /// Pille mit Symbol und Text
     #[allow(clippy::too_many_arguments)]
     pub(super) fn pille(&mut self, ui: &egui::Ui, id: Id, r: Rect, symbol: Option<&str>, text: &str, glut: bool, g: f32) -> bool {
+        self.pille_in(ui, id, r, symbol, text, glut, None, g)
+    }
+    /// Pille, die warnt, solange `an`: Sie leuchtet in der Hauptfarbe, oder ist die nicht rot, bekommt sie rote Schrift und einen roten Rand
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn warnpille(&mut self, ui: &egui::Ui, id: Id, r: Rect, symbol: Option<&str>, text: &str, an: bool, g: f32) -> bool {
+        let voll = an && crate::palette::haupt_warnt();
+        let rot = (an && !voll).then(warnung);
+        let klick = self.pille_in(ui, id, r, symbol, text, voll, rot, g);
+        if let Some(f) = rot {
+            self.z.rahmen(r, r.height() * 0.5, 1.5, mit(f, 0.8));
+        }
+        klick
+    }
+    #[allow(clippy::too_many_arguments)]
+    fn pille_in(&mut self, ui: &egui::Ui, id: Id, r: Rect, symbol: Option<&str>, text: &str, glut: bool, eigene: Option<Farbe>, g: f32) -> bool {
         let t = self.taste(ui, id, r);
         // Glas wird beim Druecken kleiner, eine Taste im Relief sinkt nur ein
         let s = 1.0 - 0.025 * t.druck * (1.0 - self.z.kraft.relief);
         let q = Rect::from_center_size(r.center(), r.size() * s);
         self.z.pille(q, q.height() * 0.5, if glut { 1.0 } else { 0.0 }, t.an, t.druck);
-        let farbe = if glut { auf_glut() } else { misch(t2(), t1(), 0.55 + 0.45 * t.an) };
+        let farbe = eigene.unwrap_or(if glut { auf_glut() } else { misch(t2(), t1(), 0.55 + 0.45 * t.an) });
         let st = stil(g, if glut { 620.0 } else { 560.0 }, farbe);
         let sg = g * 1.22;
         let tb = self.z.messen(text, st).x;
         let luft = if text.is_empty() { sg } else if symbol.is_some() { sg + g * 0.62 } else { 0.0 };
         let x = q.center().x - (tb + luft) * 0.5;
         if let Some(n) = symbol {
-            let f = if glut || text.is_empty() || !crate::palette::polar() { farbe } else { kopf() };
+            let f = if glut || eigene.is_some() || text.is_empty() || !crate::palette::polar() { farbe } else { kopf() };
             self.z.symbol(n, pos2(x + sg * 0.5, q.center().y), sg, f);
         }
         self.z.links(x + luft, q.center().y, text, st);
@@ -132,7 +147,7 @@ impl App {
             self.z.leuchte(r.expand(1.5), 15.5, mit(glut2(), wahl), 1.0 + 0.4 * wahl, 12.0, 0.45 * wahl);
         }
         // Der Rand leuchtet nur aussen: Darunter liegt wieder der Stoff der Tafel
-        let grund = if crate::palette::polar() { misch(rgba(0x0b2a33, 0.90), rgba(0xe9f3f6, 0.92), hell()) } else { misch(rgba(0x141216, 0.90), rgba(0xf3eeeb, 0.92), hell()) };
+        let grund = if crate::palette::polar() { crate::palette::getoent(misch(rgba(0x0b2a33, 0.90), rgba(0xe9f3f6, 0.92), hell())) } else { misch(rgba(0x141216, 0.90), rgba(0xf3eeeb, 0.92), hell()) };
         if wahl > 0.01 {
             self.z.flaeche(r, 14.0, mit(grund, wahl), mit(grund, wahl));
         }

@@ -3,9 +3,11 @@
 
 use super::*;
 use crate::daten::abgleich::Tat;
-use crate::daten::gemeinsam::{Felder, RUHIG};
-use crate::aussehen::{BEWEGUNGEN, FARBTON, GLAS as GLASSTIL, GROESSEN, HINTERGRUENDE, JAHRESZEITEN, POLAR, SCHLICHT, STILE};
+use crate::daten::gemeinsam::{Felder, Gemeinsam, RUHIG};
+use crate::aussehen::{BEWEGUNGEN, FERTIGE, GLAS as GLASSTIL, GROESSEN, HINTERGRUENDE, JAHRESZEITEN, POLAR, SCHLICHT, STILE};
+use crate::looks::{farben, mondphase, nummer, sonne, Cover, Welt};
 use crate::name::KENNUNG;
+use chrono::Timelike;
 use serde_json::Value;
 
 type Regler = (&'static str, &'static str, fn(&mut Aussehen) -> &mut f32);
@@ -14,7 +16,7 @@ const KNOEPFE: [Regler; 4] = [("Tiefe", "wie weit heraus", |a| &mut a.relief), (
 const LICHT: [Regler; 5] = [("Leuchten", "Schein um Helles", |a| &mut a.schein), ("Plasma", "Linien im Grund", |a| &mut a.plasma), ("Mauslicht", "folgt dem Zeiger", |a| &mut a.zeigerlicht), ("Röhre", "alter Bildschirm", |a| &mut a.roehre), ("Bewegung", "Flug und Wechsel", |a| &mut a.bewegung)];
 const GRUND: [Regler; 2] = [("Stärke", "wie hell", |a| &mut a.hg_staerke), ("Tempo", "wie schnell", |a| &mut a.hg_tempo)];
 
-/// Fertige Looks, dieselben wie in Lunox Deck. Die Knoepfe bleiben dabei, wie sie sind
+/// Fertige Looks in Glas und Schlicht. Die auf dem Grund von „Polarlicht“ stehen in `FERTIGE`. Die Knoepfe bleiben dabei, wie sie sind
 const LOOKS: [(&str, fn(&mut Aussehen)); 6] = [
     ("Lunox", |_| {}),
     ("Morgenrot", |a| (a.farbton, a.hintergrund, a.schein) = (336.0, "rauch".into(), 60.0)),
@@ -54,7 +56,7 @@ pub(super) fn felder(a: &Aussehen) -> Felder {
     }
     f
 }
-/// „Polarlicht“ kann noch nicht jedes Programm. Es bleibt deshalb hier und geht nie an alle
+/// Was jedes Programm fuer sich hat. Den Stil „polar“ kennt nicht jedes, an alle geht er nur als `look`
 fn nur_hier(feld: &str, wert: &Value) -> bool {
     feld == "jahreszeit" || feld == "stil" && wert == POLAR
 }
@@ -62,7 +64,38 @@ fn nur_hier(feld: &str, wert: &Value) -> bool {
 pub(super) fn grundstock(a: &Aussehen) -> Felder {
     let mut f = felder(&if a.stil == POLAR { Aussehen { stil: GLASSTIL.into(), ..a.clone() } } else { a.clone() });
     f.remove("jahreszeit");
+    f.remove("look");
     f
+}
+/// Der Look, wenn dieses Programm mitgeht: `look` geht vor `stil`, es sei denn, hier gilt mit Absicht Glas oder Schlicht
+fn aus_gemeinsam(g: &Gemeinsam, sonst: &str) -> Aussehen {
+    let mut f = g.look(KENNUNG, &felder(&Aussehen::default()));
+    if g.ausnahmen(KENNUNG).is_some_and(|a| !a.contains_key("look") && a.get("stil").is_some_and(|s| s != POLAR)) {
+        f.insert("look".into(), "".into());
+    }
+    aus_feldern(f, sonst)
+}
+/// Uhrzeit, Sonne und Mond fuer „Echter Himmel“, eine Minute lang dasselbe. Ort und Wetter kennt nur Lunox Deck: hier die Mitte von Deutschland, klar
+fn welt() -> Welt {
+    let t = chrono::Local::now();
+    let unix = (t.timestamp() / 60 * 60) as f64;
+    let (hoehe, richtung) = sonne(unix, 51.2, 10.4);
+    Welt { stunde: t.hour() as f32 + t.minute() as f32 / 60.0, hoehe, richtung, mond: mondphase(unix), wetter: 1 }
+}
+/// Welcher der drei alten Looks auf dem Grund von „Polarlicht“ gilt
+fn toenung(look: &str) -> [f32; 3] {
+    ["lunox", "morgen", "nacht"].map(|n| if n == look { 1.0 } else { 0.0 })
+}
+/// Fuer die Karte eines Looks: Grund oben und unten, Scheibe, Schrift, Hauptfarbe, Zweitfarbe
+fn kartenfarben(a: &Aussehen) -> [Farbe; 6] {
+    if let Some(i) = nummer(&a.look) {
+        let l = farben(i, a.hell, &welt(), &Cover::default(), a.dreh());
+        let (oben, unten) = l.grund.karte();
+        return [oben, unten, l.stoffe.karte(), mit(l.schrift.t3, 0.8), l.stoffe.rot_b, l.schrift.glut];
+    }
+    let f = |d: Farbe, h: Farbe| crate::palette::toenen(if a.hell { h } else { d }, toenung(&a.look));
+    // Wie `fs_polar`: oben heller als unten
+    [f(rgb(0x013a47), rgb(0xe6f3f7)), f(rgb(0x032129), rgb(0xc6dde5)), f(rgba(0x8fc4d4, 0.17), rgba(0xffffff, 0.62)), f(rgba(0xd2e2e8, 0.60), rgba(0x24454e, 0.60)), crate::palette::farbkreis(rgb(0xe02a38), a.farbton), f(rgb(0x7ee9c9), rgb(0x00795b))]
 }
 /// Ein Hintergrund, den es hier nicht gibt (etwa ein eigenes Bild aus Lunox Deck), laesst den bisherigen stehen
 fn aus_feldern(f: Felder, sonst: &str) -> Aussehen {
@@ -76,6 +109,9 @@ fn aus_feldern(f: Felder, sonst: &str) -> Aussehen {
 /// Was davon gezeichnet wird. Das kommt nie in eine Datei
 fn wirksam(a: &Aussehen) -> Aussehen {
     let mut f = felder(a);
+    if a.polar() {
+        f.insert("stil".into(), POLAR.into());
+    }
     crate::daten::gemeinsam::wirksam(&mut f);
     aus_feldern(f, &a.hintergrund)
 }
@@ -127,6 +163,21 @@ impl App {
             None => self.design.wirkt.1.clone(),
         };
     }
+    /// Den Look auf dem Grund von „Polarlicht“ weiterfuehren. Danach steht in `ton` und `neu`, wie viel wovon zu sehen ist
+    pub(super) fn look_farben(&mut self) {
+        let polar = self.polar();
+        let ton = if polar { toenung(&self.sicht.look) } else { [0.0; 3] };
+        self.ton = std::array::from_fn(|i| self.bew.feder(Id::unique(("ton", i)), ton[i], 1.1, 1.0).clamp(0.0, 1.0));
+        let neu = if polar { nummer(&self.sicht.look) } else { None };
+        let vorher = self.neu;
+        self.neu = self.bew.feder(Id::unique("ton-neu"), if neu.is_some() { 1.0 } else { 0.0 }, 1.1, 1.0).clamp(0.0, 1.0);
+        let Some(i) = neu else { return };
+        // Der Farbton in `sicht` ist beim Wechsel noch unterwegs, hier zaehlt der eingestellte: Umgeblendet wird in `pflegen`
+        let (dreh, sofort) = (self.design.wirkt.1.dreh(), self.still() || vorher <= 0.0);
+        if self.looks.pflegen(i, welt(), dreh, self.hell, self.zeit, sofort) < 1.0 {
+            self.bew.unruhig = true;
+        }
+    }
     pub(super) fn look_steht(&mut self) {
         self.design.blende = None;
         self.sicht = self.design.wirkt.1.clone();
@@ -147,10 +198,10 @@ impl App {
         self.gemeinsam = self.abgleich.stand().g;
         let eigener = eigener_look(&self.eigene, &self.orte);
         let neu = match &self.gemeinsam {
-            Some(g) if self.folgt() => aus_feldern(g.look(KENNUNG, &felder(&Aussehen::default())), &eigener.hintergrund),
+            Some(g) if self.folgt() => aus_gemeinsam(g, &eigener.hintergrund),
             _ => eigener,
         };
-        if neu.stil == POLAR && !self.eigene.look_neu[self.folgt() as usize] {
+        if neu.polar() && !self.eigene.look_neu[self.folgt() as usize] {
             // Erst jetzt steht es sicher in der Datei
             self.eigene.look_neu[self.folgt() as usize] = true;
         }
@@ -169,7 +220,7 @@ impl App {
         let i = self.folgt() as usize;
         // Ist der gemeinsame Look nur gerade nicht zu lesen, dann beim naechsten Start
         let unklar = self.gemeinsam.is_none() && self.orte.gemeinsam.join("gemeinsam.json").exists();
-        if self.stumm || self.eigene_fest || unklar || self.eigene.look_neu[i] || self.look.stil == POLAR || std::mem::replace(&mut self.design.umgestellt[i], true) {
+        if self.stumm || self.eigene_fest || unklar || self.eigene.look_neu[i] || self.look.polar() || std::mem::replace(&mut self.design.umgestellt[i], true) {
             return;
         }
         self.design.davor.push(self.look.clone());
@@ -183,7 +234,9 @@ impl App {
         let Some(b) = self.design.basis.clone().filter(|b| *b != self.look && !self.stumm) else { return };
         if self.folgt() {
             let (alt, neu) = (felder(&b), felder(&self.look));
-            self.abgleich.geben(neu.into_iter().filter(|(k, w)| alt.get(k) != Some(w)).map(|(k, w)| Tat::Feld(Some(KENNUNG.into()), k, w)).collect());
+            // Gibt es einen Look fuer alle, muss zum neuen Stil dastehen, dass hier keiner gilt
+            let teilt = self.gemeinsam.as_ref().and_then(|g| g.aussehen()?.get("look")?.as_str()).is_some_and(|l| !l.is_empty()) && b.stil != self.look.stil;
+            self.abgleich.geben(neu.into_iter().filter(|(k, w)| alt.get(k) != Some(w) || teilt && k == "look").map(|(k, w)| Tat::Feld(Some(KENNUNG.into()), k, w)).collect());
         } else {
             self.eigene.aussehen = felder(&self.look);
         }
@@ -230,22 +283,36 @@ impl App {
     }
     fn d_look(&mut self, ui: &egui::Ui, r: Rect, t0: f64) {
         self.ueberschrift(r.left(), r.top() + 26.0, "Fertige Looks");
-        const L: f32 = 14.0;
-        let spalten = if r.width() > 760.0 { 6 } else { 3 };
-        let b = (r.width() - L * (spalten - 1) as f32) / spalten as f32;
-        let h = (b * 0.62).min(118.0) + 28.0;
-        for (i, look) in LOOKS.iter().enumerate() {
-            let a = fertiger_look(i, &self.look);
-            let q = Rect::from_min_size(pos2(r.left() + (i % spalten) as f32 * (b + L), r.top() + 46.0 + (i / spalten) as f32 * (h + 10.0)), vec2(b, h));
-            let k = self.auftritt(t0, i);
+        // Auch im kleinsten Fenster sind alle Looks ohne Blaettern zu sehen, und fuer den Ring bleibt genug
+        let bild = ((r.height() - 520.0) / 3.0).clamp(54.0, 110.0);
+        let zeile = bild + 38.0;
+        let glas = r.top() + 46.0 + 2.0 * zeile;
+        let stelle = |oben: f32, i: usize, spalten: usize| {
+            let b = (r.width() - 14.0 * (spalten - 1) as f32) / spalten as f32;
+            Rect::from_min_size(pos2(r.left() + (i % spalten) as f32 * (b + 14.0), oben + (i / spalten) as f32 * zeile), vec2(b, bild + 28.0))
+        };
+        for (i, (id, name, grad)) in FERTIGE.into_iter().enumerate() {
+            let a = Aussehen { look: id.into(), stil: POLAR.into(), farbton: grad, ..self.look.clone() };
+            let k = self.auftritt(t0, i / 2);
             let m = self.z.mit(k, vec2(0.0, 16.0 * (1.0 - k)));
-            let gewaehlt = self.look == a;
-            if self.look_karte(ui, Id::unique(("look", i)), q, &a, look.0, gewaehlt) {
+            let gewaehlt = self.look.look == id || i == 0 && self.look.look.is_empty() && self.look.polar();
+            if self.look_karte(ui, Id::unique(("fertig", i)), stelle(r.top() + 46.0, i, 5), &a, name, gewaehlt) {
                 self.look = a;
             }
             self.z.zurueck(m);
         }
-        let y = r.top() + 46.0 + (6 / spalten) as f32 * (h + 10.0) + 12.0;
+        self.ueberschrift(r.left(), glas + 10.0, "Aus Glas, mit den bewegten Hintergründen");
+        for (i, look) in LOOKS.iter().enumerate() {
+            let a = fertiger_look(i, &self.look);
+            let k = self.auftritt(t0, 5 + i / 2);
+            let m = self.z.mit(k, vec2(0.0, 16.0 * (1.0 - k)));
+            let gewaehlt = self.look == a;
+            if self.look_karte(ui, Id::unique(("look", i)), stelle(glas + 28.0, i, LOOKS.len()), &a, look.0, gewaehlt) {
+                self.look = a;
+            }
+            self.z.zurueck(m);
+        }
+        let y = glas + 30.0 + zeile;
         let k = self.auftritt(t0, 4);
         let m = self.z.mit(k, vec2(0.0, 16.0 * (1.0 - k)));
         self.z.linie(pos2(r.left(), y), pos2(r.right(), y), 1.0, fein(0.07));
@@ -273,8 +340,21 @@ impl App {
             self.look.groesse = GROESSEN[n].1;
         }
         let q = zeile(1);
-        self.posten(q, "Stil", wenn_platz(q, "Polarlicht geht mit der Jahreszeit"));
-        if let (Some(n), _) = self.auswahl(ui, "stil", x, q.center().y, &STILE.map(|s| s.0), STILE.iter().position(|s| s.1 == self.look.stil).unwrap_or(STILE.len())) {
+        let fertig = FERTIGE[1..].iter().find(|l| l.0 == self.look.look);
+        let satz: String = match fertig {
+            Some(l) if l.0 == "himmel" => "Echter Himmel geht nach der Uhr, ohne Wetter".into(),
+            Some(l) if l.0 == "cover" => "Das Cover selbst zeigt nur Lunox Deck".into(),
+            Some(l) => format!("Gerade gilt der Look „{}“", l.1),
+            None => "Polarlicht geht mit der Jahreszeit".to_string(),
+        };
+        self.posten(q, "Stil", wenn_platz(q, &satz));
+        // Ein fertiger Look ist keiner der drei
+        let da = if fertig.is_some() { None } else if self.look.polar() { Some(0) } else { STILE.iter().position(|s| s.1 == self.look.stil) };
+        if let (Some(n), _) = self.auswahl(ui, "stil", x, q.center().y, &STILE.map(|s| s.0), da.unwrap_or(STILE.len())) {
+            if self.look.dreh().abs() < 0.5 {
+                self.look.farbton = Aussehen::default().farbton;
+            }
+            self.look.look.clear();
             self.look.stil = STILE[n].1.into();
         }
         let q = zeile(2);
@@ -305,14 +385,14 @@ impl App {
         self.z.links(r.left() + 4.0, r.top() + 168.0, NAMEN[wahl].1, stil(13.0, 440.0, t3()));
         let q = Rect::from_min_size(pos2(r.left(), r.top() + 196.0), vec2(r.width(), 58.0));
         let ruht = self.look.still() || self.look.hg_tempo < 0.5;
-        self.posten(q, "Jahreszeit bewegt sich", if ruht { "Steht still: So will es „Bewegung“ unter Look" } else { "Aus ist am sparsamsten. Im Spiel und am Akku steht es immer still" });
+        self.posten(q, if matches!(self.look.look.as_str(), "himmel" | "nordlicht") { "Jahreszeit und Himmel bewegen sich" } else { "Jahreszeit bewegt sich" }, if ruht { "Steht still: So will es „Bewegung“ unter Look" } else { "Aus ist am sparsamsten. Im Spiel und am Akku steht es immer still" });
         self.eigene.bewegt ^= self.schalter(ui, Id::unique("bewegt"), pos2(q.right() - 26.0, q.center().y), self.eigene.bewegt);
         self.z.linie(q.left_bottom(), q.right_bottom(), 1.0, fein(0.07));
         self.z.text_in(pos2(r.left() + 4.0, q.bottom() + 16.0), Align2::LEFT_TOP, "Die bewegten Hintergründe von früher gibt es im Stil „Glas“, unter Look.", stil(13.0, 440.0, t3()), r.width() - 8.0, 2);
         self.z.zurueck(m);
     }
     fn d_hintergrund(&mut self, ui: &egui::Ui, r: Rect, t0: f64) {
-        if self.look.stil == POLAR {
+        if self.look.polar() {
             return self.d_jahreszeit(ui, r, t0);
         }
         const L: f32 = 12.0;
@@ -362,7 +442,7 @@ impl App {
     }
     fn d_feinheiten(&mut self, ui: &egui::Ui, r: Rect, t0: f64) {
         // Regler, die gerade nichts tun, brauchen eine Erklaerung
-        let licht = if self.look.stil == POLAR { "Im Stil „Polarlicht“ bleiben Plasma und Mauslicht aus" } else if self.look.schlicht() { "Im Stil „Schlicht“ bleiben Plasma, Mauslicht und Röhre aus" } else if self.look.still() { "Ohne Bewegung bleibt das Mauslicht aus" } else { "0 schaltet den Effekt ab" };
+        let licht = if self.look.polar() { "Im Stil „Polarlicht“ bleiben Plasma und Mauslicht aus" } else if self.look.schlicht() { "Im Stil „Schlicht“ bleiben Plasma, Mauslicht und Röhre aus" } else if self.look.still() { "Ohne Bewegung bleibt das Mauslicht aus" } else { "0 schaltet den Effekt ab" };
         let h = (r.height() - 12.0) / 3.0;
         for (i, (name, satz, liste)) in [("Glas", "die Scheiben, auf denen alles liegt", &GLAS[..]), ("Knöpfe", "Tiefe 0 macht sie wieder aus Glas", &KNOEPFE[..]), ("Licht und Bewegung", licht, &LICHT[..])].into_iter().enumerate() {
             let k = self.auftritt(t0, i * 2);
@@ -418,7 +498,7 @@ impl App {
             }
             let mitte = m + self.z.versatz;
             if a.double_clicked() {
-                grad = FARBTON;
+                grad = self.look.grundton();
             } else if let Some(p) = teile::zugriff(ui, &a).filter(|p| p.distance(mitte) > radius * 0.45) {
                 grad = ((p - mitte).angle().to_degrees() + 90.0).rem_euclid(360.0);
             }
@@ -441,7 +521,8 @@ impl App {
         }
         let w = (grad - 90.0).to_radians();
         self.z.griff(m + vec2(w.cos(), w.sin()) * radius, vec2(26.0, 26.0), glut2(), 1.0, 0.0, 0.0);
-        self.z.mittig(m.x, m.y - 7.0, farbname(grad), stil((radius * 0.20).clamp(15.0, 26.0), 640.0, t1()));
+        let name = if !self.look.look.is_empty() && self.look.dreh().abs() < 0.5 { "Wie Look" } else { farbname(grad) };
+        self.z.mittig(m.x, m.y - 7.0, name, stil((radius * 0.20).clamp(15.0, 26.0), 640.0, t1()));
         self.z.mittig(m.x, m.y + 17.0, "am Ring ziehen", stil(12.0, 440.0, t3()));
     }
     /// Karte eines Looks: sein Hintergrund, davor ein Stueck Oberflaeche in seinen Farben
@@ -450,16 +531,26 @@ impl App {
         let k = self.bew.weich(id.with("wahl"), gewaehlt, 0.2);
         let b = q.with_max_y(q.bottom() - 28.0);
         self.z.leuchte(b.expand(2.5), 14.5, misch(fein(0.16 + 0.30 * t.an), glut2(), k), 1.0 + 0.5 * k, 14.0, 0.6 * k);
-        self.grundbild(&a.hintergrund, a.farbton, a.hell, b, 12.0, 1.0 + 0.05 * t.an);
+        let polar = a.polar().then(|| kartenfarben(a));
+        match polar {
+            Some([oben, unten, ..]) => self.z.flaeche(b, 12.0, oben, unten),
+            None => self.grundbild(&a.hintergrund, a.farbton, a.hell, b, 12.0, 1.0 + 0.05 * t.an),
+        }
         let f = Rect::from_min_max(pos2(b.left() + 10.0, b.bottom() - 10.0 - (b.height() * 0.30).clamp(26.0, 40.0)), b.max - vec2(10.0, 10.0));
-        self.z.kaestchen(f, 9.0, if a.hell { rgba(0xffffff, 0.84) } else { rgba(0x161214, 0.80) });
         let g = crate::palette::drehen(rgb(0xff7a45), a.farbton);
+        let glas = [if a.hell { rgba(0xffffff, 0.84) } else { rgba(0x161214, 0.80) }, if a.hell { rgba(0x2a1a12, 0.62) } else { rgba(0xffffff, 0.72) }, g, g];
+        let [scheibe, zart, g, zweit] = polar.map_or(glas, |[_, _, s, z, g, zweit]| [s, z, g, zweit]);
+        self.z.kaestchen(f, 9.0, scheibe);
+        if a.look == "schwarz" {
+            // Schwarz auf Schwarz: Dort haelt nur die Kante die Scheibe zusammen
+            self.z.rahmen(f, 9.0, 1.0, mit(zart, 0.5));
+        }
         let c = pos2(f.left() + f.height() * 0.5, f.center().y);
         self.z.kaestchen(Rect::from_center_size(c, Vec2::splat(f.height() * 0.46)), f.height() * 0.23, g);
-        let (x, zart) = (f.left() + f.height() * 0.95, if a.hell { rgba(0x2a1a12, 0.62) } else { rgba(0xffffff, 0.72) });
+        let x = f.left() + f.height() * 0.95;
         self.z.kaestchen(Rect::from_min_size(pos2(x, c.y - 6.0), vec2(f.width() * 0.34, 4.5)), 2.2, zart);
         self.z.kaestchen(Rect::from_min_size(pos2(x, c.y + 3.0), vec2(f.width() * 0.22, 3.5)), 1.7, mit(zart, 0.45));
-        self.z.kaestchen(Rect::from_min_max(pos2(f.right() - f.width() * 0.24, c.y - 5.0), pos2(f.right() - 8.0, c.y + 5.0)), 5.0, g);
+        self.z.kaestchen(Rect::from_min_max(pos2(f.right() - f.width() * 0.24, c.y - 5.0), pos2(f.right() - 8.0, c.y + 5.0)), 5.0, zweit);
         self.z.links(q.left() + 4.0, b.bottom() + 16.0, name, stil(13.5, 580.0, misch(t2(), t1(), k.max(t.an))));
         t.klick
     }
@@ -487,12 +578,14 @@ impl App {
             self.eigene.look_neu = [true; 2];
             self.abgleich.geben(vec![Tat::Folgen(KENNUNG.into(), !folgt)]);
         }
+        // „Polarlicht“ nur in diesem Programm, ohne Look fuer alle
+        let nur_polar = self.look.look.is_empty() && self.look.stil == POLAR;
         let text = if !gibt_es {
             "Sobald du in Lunox OS oder hier einen Look für alle festlegst, sehen alle Lunox-Programme gleich aus.".to_string()
         } else if !folgt {
             "Was du hier änderst, gilt nur für Lunox Capture. Dein Look für alle bleibt, wie er ist.".into()
-        } else if anders.is_empty() && self.look.stil == POLAR {
-            "Farbe, Helligkeit und Größe sind wie bei den anderen. Den Stil „Polarlicht“ hat jedes Programm für sich.".into()
+        } else if anders.is_empty() && nur_polar {
+            "Farbe, Helligkeit und Größe sind wie bei den anderen. „Polarlicht“ gilt nur hier, bis du es für alle nimmst.".into()
         } else if anders.is_empty() {
             "Es sieht genauso aus wie die anderen. Was du hier änderst, gilt nur für Lunox Capture, bis du es für alle nimmst.".into()
         } else {
@@ -517,14 +610,15 @@ impl App {
             self.design.ab = self.zeit;
         }
         let o = u - 50.0;
-        if !gibt_es || !folgt || !anders.is_empty() {
-            let q = if folgt { halb(true, o) } else { halb(true, o).union(halb(false, o)) };
+        if !gibt_es || !folgt || !anders.is_empty() || nur_polar {
+            let zurueck = folgt && !anders.is_empty();
+            let q = if zurueck { halb(true, o) } else { halb(true, o).union(halb(false, o)) };
             if self.pille(ui, Id::unique("fuer-alle"), q, None, "Für alle nehmen", false, 13.0) {
                 self.eigene.look_neu = [true; 2];
                 self.design.basis = Some(self.look.clone());
                 self.abgleich.geben(fuer_alle(&self.look));
             }
-            if folgt && self.pille(ui, Id::unique("wieder"), halb(false, o), None, "Wieder wie alle", true, 13.0) {
+            if zurueck && self.pille(ui, Id::unique("wieder"), halb(false, o), None, "Wieder wie alle", true, 13.0) {
                 self.look = self.design.basis.clone().unwrap_or_default();
                 self.abgleich.geben(ohne_ausnahmen(&self.look));
                 self.design.davor.clear();
@@ -539,8 +633,12 @@ fn ohne_ausnahmen(a: &Aussehen) -> Vec<Tat> {
     std::iter::once(Tat::AusnahmenWeg(KENNUNG.into())).chain(hier).collect()
 }
 fn fuer_alle(a: &Aussehen) -> Vec<Tat> {
-    let mut t: Vec<Tat> = felder(a).into_iter().filter(|(k, w)| !nur_hier(k, w)).map(|(k, w)| Tat::Feld(None, k, w)).collect();
-    t.extend(ohne_ausnahmen(a));
+    // Ein Look auf dem Grund von „Polarlicht“ geht als `look` an alle. `stil` bleibt dann, wie er ist: Danach richten sich aeltere Programme
+    let look = if a.look.is_empty() && a.polar() { FERTIGE[0].0 } else { a.look.as_str() };
+    let mut t: Vec<Tat> = felder(a).into_iter().filter(|(k, _)| !(k == "jahreszeit" || k == "look" || k == "stil" && a.polar())).map(|(k, w)| Tat::Feld(None, k, w)).collect();
+    t.push(Tat::Feld(None, "look".into(), look.into()));
+    t.push(Tat::AusnahmenWeg(KENNUNG.into()));
+    t.push(Tat::Feld(Some(KENNUNG.into()), "jahreszeit".into(), a.jahreszeit.as_str().into()));
     t.push(Tat::Folgen(KENNUNG.into(), true));
     t
 }
@@ -555,6 +653,7 @@ fn bereiche(felder: &[String]) -> Vec<&'static str> {
             "schein" | "plasma" | "zeigerlicht" | "roehre" => "Licht",
             "bewegung" => "Bewegung",
             "groesse" => "Größe",
+            "look" => "Look",
             "stil" => "Stil",
             f if f.starts_with("relief") => "Knöpfe",
             _ => "Glas",
@@ -642,17 +741,17 @@ mod tests {
         a = auf();
         runde(&mut a);
         assert_eq!(a.look.stil, SCHLICHT);
-        // Fuer alle nehmen gibt den anderen kein „Polarlicht“, hier bleibt es
+        // Fuer alle nehmen gibt den anderen „Polarlicht“ als Look, ihr Stil bleibt fuer aeltere Programme stehen
         a.look.stil = POLAR.into();
         a.look.farbton = 90.0;
         runde(&mut a);
         a.abgleich.geben(fuer_alle(&a.look));
         runde(&mut a);
-        assert_eq!((a.look.stil.as_str(), a.look.farbton), (POLAR, 90.0));
+        assert_eq!((a.sicht.stil.as_str(), a.look.look.as_str(), a.look.farbton), (POLAR, "polarlicht", 90.0));
         a.schluss();
         let v = lesen();
-        assert_eq!((&v["aussehen"]["stil"], &v["aussehen"]["farbton"], v["aussehen"].get("jahreszeit")), (&Value::from("schlicht"), &Value::from(90.0), None));
-        assert_eq!(v["apps"][KENNUNG]["ausnahmen"]["stil"], "polar");
+        assert_eq!((&v["aussehen"]["stil"], &v["aussehen"]["look"], &v["aussehen"]["farbton"], v["aussehen"].get("jahreszeit")), (&Value::from("schlicht"), &Value::from("polarlicht"), &Value::from(90.0), None));
+        assert_eq!(v["apps"][KENNUNG]["ausnahmen"], serde_json::json!({"jahreszeit": "auto"}));
         // Ganz neu, ohne jede Datei: gleich „Polarlicht“, auch nach dem Neustart
         std::fs::remove_file(&datei).unwrap();
         std::fs::remove_file(orte.daten.join("fenster.json")).unwrap();
@@ -672,6 +771,30 @@ mod tests {
             assert_eq!((a.look.stil.as_str(), a.look.hell), (POLAR, true));
         }
         assert_eq!(lesen()["aussehen"], serde_json::json!({"hell": true, "stil": "glas"}));
+        // Gibt es schon einen Look fuer alle, gilt er. Wer dann hier Glas waehlt, behaelt Glas auch nach dem Neustart
+        let alle = serde_json::json!({"look": "kupfer", "stil": "glas", "farbton": 30.0});
+        std::fs::write(&datei, serde_json::json!({"fassung": 1, "aussehen": alle}).to_string()).unwrap();
+        std::fs::remove_file(orte.daten.join("fenster.json")).unwrap();
+        a = auf();
+        runde(&mut a);
+        assert_eq!((a.sicht.stil.as_str(), a.look.look.as_str()), (POLAR, "kupfer"));
+        a.look.look.clear();
+        runde(&mut a);
+        a.schluss();
+        a = auf();
+        runde(&mut a);
+        a.schluss();
+        assert_eq!((a.sicht.stil.as_str(), a.look.look.as_str()), (GLASSTIL, ""));
+        // Von dort auf „Polarlicht“: nicht der Look fuer alle
+        a = auf();
+        a.look.stil = POLAR.into();
+        runde(&mut a);
+        a.schluss();
+        a = auf();
+        runde(&mut a);
+        a.schluss();
+        assert_eq!((a.sicht.stil.as_str(), a.look.look.as_str()), (POLAR, ""));
+        assert_eq!(lesen()["aussehen"], alle);
         // Eine kaputte Datei stellt nichts um
         std::fs::write(&datei, "{halb").unwrap();
         std::fs::remove_file(orte.daten.join("fenster.json")).unwrap();
@@ -681,8 +804,35 @@ mod tests {
         assert_eq!(std::fs::read(&datei).unwrap(), b"{halb");
         let _ = std::fs::remove_dir_all(o);
     }
+    /// Die Reihenfolge aus der gemeinsamen Festlegung: eigener Look, eigener Stil, dann der Look fuer alle
+    #[test]
+    fn look_fuer_alle_gilt_ausser_hier_ist_es_anders() {
+        let o = std::env::temp_dir().join(format!("lunox-capture-look-alle-{}", std::process::id()));
+        std::fs::create_dir_all(&o).unwrap();
+        for (alle, hier, look, polar) in [
+            (serde_json::json!({"look": "kupfer", "stil": "glas", "farbton": 30.0}), serde_json::json!({}), "kupfer", true),
+            (serde_json::json!({"look": "kupfer", "stil": "glas"}), serde_json::json!({"stil": "polar"}), "kupfer", true),
+            (serde_json::json!({"look": "kupfer", "stil": "glas"}), serde_json::json!({"stil": "schlicht"}), "", false),
+            (serde_json::json!({"look": "kupfer", "stil": "glas"}), serde_json::json!({"look": ""}), "", false),
+            (serde_json::json!({"look": "kupfer", "stil": "glas"}), serde_json::json!({"look": "", "stil": "polar"}), "", true),
+            (serde_json::json!({"look": "kupfer"}), serde_json::json!({"look": "nacht", "stil": "glas"}), "nacht", true),
+            (serde_json::json!({"look": "gibt-es-nicht", "stil": "glas"}), serde_json::json!({}), "", false),
+            (serde_json::json!({"stil": "glas"}), serde_json::json!({}), "", false),
+        ] {
+            let v = serde_json::json!({"fassung": 1, "aussehen": alle, "apps": {KENNUNG: {"ausnahmen": hier}}});
+            std::fs::write(o.join("gemeinsam.json"), v.to_string()).unwrap();
+            let a = aus_gemeinsam(&crate::daten::gemeinsam::lesen(&o).unwrap(), "rauch");
+            assert_eq!((a.look.as_str(), wirksam(&a).stil == POLAR), (look, polar), "{v}");
+        }
+        let _ = std::fs::remove_dir_all(o);
+    }
     #[test]
     fn look_geht_heil_durch_die_datei() {
+        for (id, name, grad) in FERTIGE {
+            let a = Aussehen { look: id.into(), farbton: grad, ..Default::default() };
+            assert_eq!(aus_feldern(felder(&a), "mond"), a, "{name}");
+            assert!(a.dreh() == 0.0 && (nummer(id).is_some() || toenung(id).contains(&1.0) || id == "polarlicht"), "{name}");
+        }
         for i in 0..LOOKS.len() {
             let a = fertiger_look(i, &Aussehen::default());
             assert_eq!(aus_feldern(felder(&a), "mond"), a, "{}", LOOKS[i].0);

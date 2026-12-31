@@ -99,7 +99,7 @@ fn malen(g: &mut Grafik, ctx: &egui::Context, app: &mut App, oben: Vec<egui::epa
         formen: [&formen[0], &formen[1], &formen[2]],
         lagen: [&lagen[0], &lagen[1], &lagen[2], &lagen[3]],
         delta,
-        hg_zeit: 40.0 + t as f32 * werte.1,
+        hg_zeit: 40.0 + t as f32 * if app.polar() { app.fall_tempo() } else { werte.1 },
         hg_staerke: werte.0,
         hg_deckel: app.deckel,
         plasma: w_.plasma,
@@ -111,6 +111,7 @@ fn malen(g: &mut Grafik, ctx: &egui::Context, app: &mut App, oben: Vec<egui::epa
         roehre_kraft: w_.roehre,
         polar: app.polar_werte(40.0 + t as f32 * app.fall_tempo()),
         still: app.ruht(),
+        still_ganz: app.still(),
     };
     g.als_bild(w, h, &a)
 }

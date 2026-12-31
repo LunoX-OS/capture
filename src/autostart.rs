@@ -14,7 +14,7 @@ fn befehl(exe: &std::path::Path) -> String {
     format!("\"{}\" {WARTEND}", exe.display())
 }
 /// Die exe aus einem solchen Befehl
-fn exe_aus(befehl: &str) -> Option<&str> {
+pub(crate) fn exe_aus(befehl: &str) -> Option<&str> {
     befehl.strip_prefix('"')?.split('"').next()
 }
 fn eintrag(name: &str) -> Option<String> {

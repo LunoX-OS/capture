@@ -154,6 +154,10 @@ pub struct App {
     lizenzen: Option<(f64, f32, Vec<f32>)>,
     pub deckel: f32,
     anteil: (f32, f32),
+    /// Wie viel von Lunox, Morgenrot und Nachtblau zu sehen ist, und wie viel von einem der Looks aus looks.rs
+    ton: [f32; 3],
+    neu: f32,
+    looks: crate::looks::Stand,
     pub schnell_an: bool,
     /// 0 dunkel, 1 hell, dazwischen im Wechsel
     hell: f32,
@@ -245,6 +249,9 @@ impl App {
             lizenzen: None,
             deckel: 0.0,
             anteil: (1.0, 1.0),
+            ton: [0.0; 3],
+            neu: 0.0,
+            looks: Default::default(),
             schnell_an: false,
             hell: 0.0,
             tot: false,
@@ -424,7 +431,8 @@ impl App {
         let (l, f) = crate::aussehen::plasma_anteil(&a.hintergrund);
         self.anteil = (self.bew.feder(Id::unique("pl-licht"), l, 1.6, 1.0).max(0.0), self.bew.feder(Id::unique("pl-faden"), f, 1.6, 1.0).max(0.0));
         self.hell = self.bew.feder(Id::unique("hell"), if a.hell { 1.0 } else { 0.0 }, 1.1, 1.0).clamp(0.0, 1.0);
-        crate::palette::setzen(self.hell, a.farbton, self.polar());
+        self.look_farben();
+        crate::palette::setzen(self.hell, a.farbton, self.polar(), self.ton, (self.neu > 0.0 && self.polar()).then(|| (self.neu, self.looks.jetzt.schrift)));
         self.z.liegt = self.polar_werte(0.0).and_then(|p| p.zeit).map(|z| z.0);
     }
     /// Woher das Licht auf die Knoepfe faellt, und wie sehr ihre Kanten glaenzen
@@ -454,7 +462,7 @@ impl App {
         self.still() || self.polar()
     }
     /// Fuer „Polarlicht“: was zur Jahreszeit gehoert, `zeit` ist seine Uhr
-    pub fn polar_werte(&self, zeit: f32) -> Option<crate::gpu::Polar> {
+    pub fn polar_werte(&self, zeit: f32) -> Option<crate::gpu::Polar<'_>> {
         use crate::gpu::Jahreszeit::*;
         let monat = chrono::Datelike::month(&chrono::Local::now()) as usize;
         let art = match self.sicht.jahreszeit.as_str() {
@@ -466,7 +474,8 @@ impl App {
             _ => Some([Winter, Fruehling, Sommer, Herbst][monat % 12 / 3]),
         };
         let schrift = self.kopfschrift.map(|r| [r.center().x, r.center().y, r.width() * 0.5, r.height() * 0.5]);
-        self.polar().then(|| crate::gpu::Polar { zeit: art.map(|a| (a, zeit)), hinter: 0.12, schrift })
+        let look = (self.neu > 0.0).then(|| crate::gpu::Look { farben: &self.looks.jetzt, art: self.looks.art, kraft: self.neu, nr: self.looks.nr });
+        self.polar().then(|| crate::gpu::Polar { zeit: art.map(|a| (a, zeit)), hinter: 0.12, ton: self.ton, look, schrift })
     }
     /// Ist gerade ein Spiel vorne? Der stille Teil sucht nur fuer den Clip-Speicher, deshalb hier selbst nachsehen
     pub fn spiel_vorne(&self) -> bool {
@@ -724,7 +733,7 @@ impl App {
         let y = r.top() + 24.0;
         let an = auf || !spiel.is_empty();
         let puls = if auf && !self.ruht() { (self.zeit * 4.0).sin() as f32 * 0.3 + 0.7 } else { 1.0 };
-        self.z.led(pos2(r.left() + 8.0, y), 4.0, if auf { funke() } else { gut() }, if da { if an { puls } else { 0.35 } } else { 0.0 });
+        self.z.led(pos2(r.left() + 8.0, y), 4.0, if auf { warnung() } else { gut() }, if da { if an { puls } else { 0.35 } } else { 0.0 });
         self.z.text_in(pos2(r.left() + 24.0, y), Align2::LEFT_CENTER, &kopf, stil(14.0, 600.0, t1()), r.width() - 26.0, 1);
         self.z.text_in(pos2(r.left() + 24.0, y + 20.0), Align2::LEFT_CENTER, &satz, stil(12.5, 440.0, t3()), r.width() - 26.0, 1);
         let mut q = Rect::from_min_size(pos2(r.left(), y + 42.0), vec2(r.width(), 38.0));
@@ -742,12 +751,13 @@ impl App {
             ("bereich", "kamera", "Screenshot", &e.taste_bereich, false, Befehl::Bereich, true),
         ] {
             let m = self.z.mit(if geht { 1.0 } else { 0.55 }, Vec2::ZERO);
-            if self.pille(ui, Id::unique(("gerade", id)), q, Some(symbol), text, warm, 13.0) && !self.stumm {
+            let klick = if id == "lang" { self.warnpille(ui, Id::unique(("gerade", id)), q, Some(symbol), text, warm, 13.0) } else { self.pille(ui, Id::unique(("gerade", id)), q, Some(symbol), text, warm, 13.0) };
+            if klick && !self.stumm {
                 dienst::rufen(b);
             }
             self.z.zurueck(m);
             if !taste.is_empty() {
-                let f = if self.drueben.stand.belegt.contains(taste) { wichtig() } else { t3() };
+                let f = if self.drueben.stand.belegt.contains(taste) { warnung() } else { t3() };
                 self.z.mittig(q.center().x, q.bottom() + 12.0, taste, stil(12.0, 460.0, f));
             }
             q = q.translate(vec2(0.0, 66.0));

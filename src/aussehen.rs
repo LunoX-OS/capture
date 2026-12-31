@@ -77,6 +77,8 @@ pub struct Aussehen {
     pub bunt: bool,
     /// Wie gross alles ist, in Prozent
     pub groesse: f32,
+    /// Fertiger Look aus `FERTIGE`, er geht vor `stil`. Leer: keiner
+    pub look: String,
     /// `glas`, `schlicht` oder `polar`. Das aendert nur, was gezeigt wird, die Regler bleiben stehen
     pub stil: String,
     /// Was in „Polarlicht“ faellt, eines aus `JAHRESZEITEN`
@@ -88,6 +90,19 @@ pub const GLAS: &str = "glas";
 pub const SCHLICHT: &str = "schlicht";
 pub const POLAR: &str = "polar";
 pub const STILE: [(&str, &str); 3] = [("Polarlicht", POLAR), ("Glas", GLAS), ("Schlicht", SCHLICHT)];
+/// Die Looks auf dem Grund von „Polarlicht“, in jedem Lunox-Programm dieselben: Kennung, Name, Grundton
+pub const FERTIGE: [(&str, &str, f32); 10] = [
+    ("polarlicht", "Polarlicht", FARBTON),
+    ("lunox", "Lunox", FARBTON),
+    ("morgen", "Morgenrot", 336.0),
+    ("nacht", "Nachtblau", 216.0),
+    ("himmel", "Echter Himmel", FARBTON),
+    ("kupfer", "Kupfer", 30.0),
+    ("schwarz", "Tiefschwarz", FARBTON),
+    ("nordlicht", "Nordlicht", 146.0),
+    ("cover", "Farben vom Cover", FARBTON),
+    ("porzellan", "Porzellan", 222.0),
+];
 /// `auto` geht nach dem Kalender
 pub const JAHRESZEITEN: [&str; 6] = ["auto", "winter", "fruehling", "sommer", "herbst", "aus"];
 /// Name, dahinter `bewegung` und `hg_tempo`
@@ -95,7 +110,7 @@ pub const BEWEGUNGEN: [(&str, f32, f32); 3] = [("Voll", 50.0, 50.0), ("Wenig", 7
 impl Default for Aussehen {
     fn default() -> Self {
         let n = 50.0;
-        Self { hell: false, farbton: FARBTON, hintergrund: "rauchrot".into(), hg_staerke: 100.0, hg_tempo: n, toenung: n, unschaerfe: n, brechung: n, schatten: n, schein: n, plasma: n, zeigerlicht: n, roehre: n, bewegung: n, ecken: n, relief: n, relief_glanz: n, relief_licht: 25.0, relief_ecken: n, bunt: true, groesse: 100.0, stil: GLAS.into(), jahreszeit: JAHRESZEITEN[0].into() }
+        Self { hell: false, farbton: FARBTON, hintergrund: "rauchrot".into(), hg_staerke: 100.0, hg_tempo: n, toenung: n, unschaerfe: n, brechung: n, schatten: n, schein: n, plasma: n, zeigerlicht: n, roehre: n, bewegung: n, ecken: n, relief: n, relief_glanz: n, relief_licht: 25.0, relief_ecken: n, bunt: true, groesse: 100.0, look: String::new(), stil: GLAS.into(), jahreszeit: JAHRESZEITEN[0].into() }
     }
 }
 impl Aussehen {
@@ -129,6 +144,9 @@ impl Aussehen {
         if ![SCHLICHT, POLAR].contains(&self.stil.as_str()) {
             self.stil = v.stil;
         }
+        if !FERTIGE.iter().any(|l| l.0 == self.look) {
+            self.look.clear();
+        }
         if !JAHRESZEITEN.contains(&self.jahreszeit.as_str()) {
             self.jahreszeit = v.jahreszeit;
         }
@@ -145,6 +163,18 @@ impl Aussehen {
     pub fn schlicht(&self) -> bool {
         self.stil == SCHLICHT
     }
+    /// „Polarlicht“ oder einer der Looks auf seinem Grund
+    pub fn polar(&self) -> bool {
+        self.stil == POLAR || !self.look.is_empty()
+    }
+    /// Der Farbton, mit dem der Look gedacht ist
+    pub fn grundton(&self) -> f32 {
+        FERTIGE.iter().find(|l| l.0 == self.look).map_or(FARBTON, |l| l.2)
+    }
+    /// So weit ist die Hauptfarbe davon weggedreht, -180 bis 180
+    pub fn dreh(&self) -> f32 {
+        (self.farbton - self.grundton() + 540.0).rem_euclid(360.0) - 180.0
+    }
     /// Steht alles still?
     pub fn still(&self) -> bool {
         self.bewegung < 1.0
@@ -159,6 +189,10 @@ impl Aussehen {
 pub fn look_von_deck(deck: &Path) -> Option<Aussehen> {
     let v: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(deck.join("einstellungen.json")).ok()?).ok()?;
     let mut a: Aussehen = serde_json::from_value(v.get("aussehen")?.clone()).ok()?;
+    // Bei sich nennt es Lunox Deck `ton`
+    if let Some(t) = v["aussehen"]["ton"].as_str().filter(|_| a.stil == POLAR) {
+        a.look = t.into();
+    }
     a.grenzen();
     Some(a)
 }
@@ -176,6 +210,9 @@ mod tests {
         assert_eq!((a.farbton, a.hintergrund.as_str(), a.toenung, a.relief_licht), (353.9, "rauchrot", 0.0, 25.0));
         let b = a.mischen(&Aussehen { farbton: 10.0, toenung: 100.0, ..Default::default() }, 0.5);
         assert!(b.toenung == 50.0 && (b.farbton < 3.0 || b.farbton > 359.0), "{}", b.farbton);
+        std::fs::write(d.join("einstellungen.json"), r#"{"aussehen":{"farbton":40,"stil":"polar","ton":"kupfer"}}"#).unwrap();
+        let a = look_von_deck(&d).unwrap();
+        assert_eq!((a.look.as_str(), a.dreh()), ("kupfer", 10.0));
         let _ = std::fs::remove_dir_all(d);
     }
 }

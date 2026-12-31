@@ -65,7 +65,7 @@ fn schirm(a: vec3<f32>, b: vec3<f32>) -> vec3<f32> { return 1.0 - (1.0 - min(a, 
   let links = clamp(1.0 - length((p - vec2<f32>(260.0, 1010.0)) / vec2<f32>(1000.0, 680.0)), 0.0, 1.0);
   let d = mix(mix(vec4<f32>(0.0118, 0.1059, 0.1294, 1.0000).rgb, vec4<f32>(0.0000, 0.1922, 0.2353, 1.0000).rgb, links), vec4<f32>(0.0000, 0.2471, 0.3020, 1.0000).rgb, rechts);
   let h = mix(mix(vec4<f32>(0.8078, 0.8941, 0.9216, 1.0000).rgb, vec4<f32>(0.7255, 0.8510, 0.8902, 1.0000).rgb, links), vec4<f32>(0.9569, 0.9882, 0.9961, 1.0000).rgb, rechts);
-  return vec4<f32>(mix(d, h, g.hell), 1.0);
+  return vec4<f32>(ton3(mix(d, h, g.hell), g.ton.xyz), 1.0);
 }
 
 // Deckung 0: So steht am Ende in der Szene, wie viel die Oberflaeche verdeckt

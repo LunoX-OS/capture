@@ -15,12 +15,14 @@ mod hinweis;
 #[allow(dead_code)]
 mod klang;
 mod knips;
+mod looks;
 #[allow(dead_code)]
 mod malen;
 mod name;
 #[allow(dead_code)]
 mod palette;
 mod probe;
+mod schnippen;
 mod schrift;
 mod spiel;
 mod symbole;
@@ -31,10 +33,13 @@ mod zeichnen;
 
 use windows::core::HSTRING;
 use windows::Win32::UI::HiDpi::{SetProcessDpiAwarenessContext, DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2};
-use windows::Win32::UI::WindowsAndMessaging::{MessageBoxW, MB_ICONERROR};
+use windows::Win32::UI::WindowsAndMessaging::{MessageBoxW, MB_ICONERROR, MESSAGEBOX_STYLE};
 
 pub fn meldung(t: &str) {
-    unsafe { MessageBoxW(None, &HSTRING::from(t), &HSTRING::from(name::NAME), MB_ICONERROR) };
+    kasten(MB_ICONERROR, t);
+}
+pub fn kasten(zeichen: MESSAGEBOX_STYLE, t: &str) {
+    unsafe { MessageBoxW(None, &HSTRING::from(t), &HSTRING::from(name::NAME), zeichen) };
 }
 /// Fehlt etwas davon in Windows?
 fn fehlt(dateien: &[&str]) -> bool {
@@ -49,6 +54,13 @@ fn main() {
     // Sonst rechnet Windows Koordinaten um, und der Screenshot traefe daneben
     let _ = unsafe { SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2) };
     let a: Vec<String> = std::env::args().skip(1).collect();
+    // Hier ruft Windows, und die Adresse dahinter kann von ueberall kommen: Alles andere gilt dann nicht
+    if a.first().is_some_and(|x| x == schnippen::ANGABE) {
+        if let Err(e) = schnippen::gerufen(a.get(1).map_or("", String::as_str)) {
+            meldung(&e);
+        }
+        return;
+    }
     let hat = |n: &str| a.iter().any(|x| x == n);
     let wert = |n: &str| a.iter().position(|x| x == n).and_then(|i| a.get(i + 1)).cloned();
     if hat("--probe") {
@@ -102,7 +114,7 @@ fn main() {
     let fenster = hat("--fenster");
     // Ein Absturz soll nicht stumm bleiben
     std::panic::set_hook(Box::new(|i| {
-        if std::thread::current().name() == Some("main") {
+        if std::thread::current().name() == Some("main") && !gpu::GESCHUETZT.get() {
             meldung(&format!("{} musste beendet werden.\n\n{i}", name::NAME));
         }
     }));

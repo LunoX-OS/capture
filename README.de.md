@@ -6,7 +6,7 @@ Der Schuss deines Lebens, und niemand hat aufgenommen? Drück <kbd>Strg</kbd> <k
 
 <p><a href="https://github.com/LunoX-OS/capture/releases/latest/download/Lunox-Capture-Setup.exe"><img src=".github/bilder/laden-de.webp" height="44" alt="Lunox Capture herunterladen"></a></p>
 
-**Verfügbar für Windows 11 mit 64 Bit.** Windows 10 ist nicht getestet. Kostenlos, ohne Konto, ohne Werbung.
+**Verfügbar für Windows 11 mit 64 Bit (Intel oder AMD).** Windows 10 ist nicht getestet. Kostenlos, ohne Konto, ohne Werbung.
 
 ## Die Tasten
 
@@ -16,8 +16,9 @@ Der Schuss deines Lebens, und niemand hat aufgenommen? Drück <kbd>Strg</kbd> <k
 | <kbd>Strg</kbd> <kbd>F10</kbd> | Aufnahme starten und stoppen |
 | <kbd>Strg</kbd> <kbd>Druck</kbd> | Bereich ausschneiden, bemalen, Privates verdecken |
 | <kbd>Strg</kbd> <kbd>Umschalt</kbd> <kbd>Druck</kbd> | Der ganze Bildschirm |
+| <kbd>Win</kbd> <kbd>Umschalt</kbd> <kbd>S</kbd> | Bereich ausschneiden, wenn du es einschaltest |
 
-Alle vier kannst du ändern.
+Die ersten vier kannst du ändern. Win Umschalt S gehört sonst dem Snipping Tool: Schalte es in Capture unter „Tasten“ ein und wähle Capture dann einmal in den Windows-Einstellungen aus. Videos und Texterkennung bleiben beim Snipping Tool.
 
 ## Bearbeiten und teilen
 
@@ -29,6 +30,7 @@ Kürz deinen Clip, bring ihn ins Hochformat, verdeck Namen und Chats. Ein Schalt
 
 - In dein Spiel wird nichts eingeschleust. Capture nimmt über die offizielle Schnittstelle von Windows auf, und deine Grafikkarte rechnet.
 - Das Mikrofon ist aus, bis du es einschaltest. Bevor du andere aufnimmst, frag sie.
+- Zehn Looks stehen zur Wahl, dieselben wie in [Lunox Deck](https://github.com/LunoX-OS/deck). Du brauchst Deck dafür nicht.
 - Alles bleibt auf deinem PC. Ins Netz geht nur eins: Capture fragt höchstens einmal am Tag bei GitHub nach, ob es eine neue Version gibt. GitHub sieht dabei deine IP-Adresse und den Namen des Programms. Geladen oder gestartet wird dabei nichts. Die Nachfrage kannst du in den Einstellungen abschalten.
 
 ## Sag mir, wie du es findest
@@ -47,11 +49,7 @@ Lunox Capture ist nicht signiert, denn ein Zertifikat kostet jedes Jahr Geld. Wi
 Get-FileHash Lunox-Capture-Setup.exe
 ```
 
-Das Ergebnis muss mit der Zahl in `SHA256SUMS.txt` auf der [Release-Seite](https://github.com/LunoX-OS/capture/releases/latest) übereinstimmen. Mit der [GitHub CLI](https://cli.github.com) prüfst du auch, dass GitHub die Datei aus diesem Quelltext gebaut hat:
-
-```powershell
-gh attestation verify Lunox-Capture-Setup.exe --repo LunoX-OS/capture
-```
+Das Ergebnis muss mit der Zahl in `SHA256SUMS.txt` auf der [Release-Seite](https://github.com/LunoX-OS/capture/releases/latest) übereinstimmen. Das Setup baue ich auf meinem eigenen PC. Willst du dich darauf nicht verlassen, kannst du es aus diesem Quelltext [selbst bauen](#selbst-bauen).
 
 Schlägt dein Virenschutz an, schalte ihn nicht ab. Prüf die Zahl und [schreib mir, was gemeldet wurde](https://github.com/LunoX-OS/capture/issues/new?template=2-bug.yml). Wenn du unsicher bist, starte die Datei nicht.
 
@@ -71,7 +69,7 @@ Du brauchst Windows mit 64 Bit, [Rust](https://rustup.rs) und die Visual Studio 
 cargo build --release --locked
 ```
 
-Das Setup entsteht mit [Inno Setup 7](https://jrsoftware.org/isinfo.php) aus den Skripten in [setup](setup). Der ganze Bau steht in [programm.yml](.github/workflows/programm.yml).
+Das Setup entsteht mit [Inno Setup 7](https://jrsoftware.org/isinfo.php) aus den Skripten in [setup](setup).
 
 ## Lizenz
 

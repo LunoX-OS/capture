@@ -40,7 +40,7 @@ pub fn kopieren(p: &Path) -> Result<(), String> {
     }
 }
 /// Fuer alles, was ein eigenes COM braucht und dauern darf
-fn com<T>(f: impl FnOnce() -> T) -> T {
+pub(crate) fn com<T>(f: impl FnOnce() -> T) -> T {
     // SAFETY: Jedes gelungene Anmelden wird im selben Faden wieder abgemeldet.
     unsafe {
         let an = CoInitializeEx(None, COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE).is_ok();

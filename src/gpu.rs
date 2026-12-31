@@ -6,6 +6,7 @@
 
 use egui::epaint::{textures::TexturesDelta, ClippedPrimitive};
 use egui_wgpu::{Renderer, RendererOptions, ScreenDescriptor};
+use crate::looks::Stoffe;
 use wgpu::*;
 
 pub const HDR: TextureFormat = TextureFormat::Rgba16Float;
@@ -43,6 +44,7 @@ struct GrundWerte {
     wechsel: f32,
     bunt: f32,
     bunt_alt: f32,
+    ton: [f32; 4],
 }
 
 #[repr(C)]
@@ -57,6 +59,18 @@ struct BildWerte {
     roehre: [f32; 4],
     modus: [f32; 4],
     relief: [f32; 4],
+    ton: [f32; 4],
+    st: Stoffe,
+}
+
+/// Aufbau wie in looks_grund.wgsl
+#[repr(C)]
+#[derive(Clone, Copy, bytemuck::Pod, bytemuck::Zeroable)]
+struct LookWerte {
+    grund: crate::looks::Grund,
+    punkte: [f32; 2],
+    zeit: f32,
+    weich: f32,
 }
 
 #[repr(C)]
@@ -104,12 +118,26 @@ impl Jahreszeit {
         }
     }
 }
+/// Einer der Looks aus looks.rs
+#[derive(Clone, Copy)]
+pub struct Look<'a> {
+    pub farben: &'a crate::looks::Farben,
+    /// Welcher Hintergrund: 1 bis 6 wie in `looks::NEUE`, 0 der alte
+    pub art: usize,
+    /// Wie viel von ihm zu sehen ist, 0 bis 1. Den Rest zeigt noch einer der vier alten
+    pub kraft: f32,
+    /// Geht mit jeder Aenderung weiter
+    pub nr: u64,
+}
 /// Der ruhige Look „Polarlicht“: eigener, stehender Grund und davor die Jahreszeit
 #[derive(Clone, Copy)]
-pub struct Polar {
+pub struct Polar<'a> {
     /// Was faellt, seine eigene Uhr, und wie stark es durch die Kacheln scheint
     pub zeit: Option<(Jahreszeit, f32)>,
     pub hinter: f32,
+    /// Wie viel von Lunox, Morgenrot und Nachtblau darauf liegt
+    pub ton: [f32; 3],
+    pub look: Option<Look<'a>>,
     /// Schrift, die ohne Kachel auf dem Grund steht: Mitte und halbe Groesse in Punkten
     pub schrift: [[f32; 4]; 2],
 }
@@ -152,9 +180,11 @@ pub struct Auftrag<'a> {
     pub farbton: f32,
     pub schein: f32,
     pub roehre_kraft: f32,
-    pub polar: Option<Polar>,
+    pub polar: Option<Polar<'a>>,
     /// Ohne Bewegung: Nichts flackert, und ein neuer Hintergrund ist sofort da
     pub still: bool,
+    /// „Bewegung: Aus“, dann springt auch der Grund von „Polarlicht“ sofort um
+    pub still_ganz: bool,
 }
 
 struct Tex {
@@ -172,6 +202,8 @@ struct Ziel {
     /// Der vorige Hintergrund, solange er ausblendet
     alt: Tex,
     grund: Tex,
+    /// Der Grund des vorigen Looks und sein weiches Bild, nur solange er ausblendet
+    grund_alt: Option<[Tex; 2]>,
     weich: Tex,
     szene: Tex,
     kopie: Tex,
@@ -180,8 +212,8 @@ struct Ziel {
 }
 
 pub struct Grafik {
-    /// Der Treiber hat die Grafikkarte weggenommen (Update, Absturz): Ab dann zeichnet hier nichts mehr
-    pub weg: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    /// Der Treiber hat die Grafikkarte weggenommen (Update, Absturz): Ab dann zeichnet hier nichts mehr. Darin steht, warum
+    pub weg: std::sync::Arc<std::sync::OnceLock<String>>,
     pub adapter: Adapter,
     pub dev: Device,
     pub queue: Queue,
@@ -200,10 +232,19 @@ pub struct Grafik {
     p_kopie: RenderPipeline,
     p_ende: RenderPipeline,
     p_polar: RenderPipeline,
+    m_grund: ShaderModule,
+    /// Erst laden, wenn einer dieser Looks zu sehen ist: Ohne Grafikkarte zaehlt beim Start jeder Shader
+    m_looks: Option<ShaderModule>,
+    /// Je Look aus looks.rs ein Hintergrund, gebaut beim ersten Zeigen
+    p_looks: [Option<RenderPipeline>; 6],
+    /// Blendet den vorigen Grund aus
+    p_darueber: Option<RenderPipeline>,
     p_zeit: RenderPipeline,
     pub format: TextureFormat,
     abtaster: Sampler,
     u_grund: Buffer,
+    /// Scharf und fuer hinter das Glas
+    u_look: [Buffer; 2],
     u_form: [Buffer; 3],
     u_ende: Buffer,
     u_zeit: Buffer,
@@ -221,9 +262,20 @@ pub struct Grafik {
     /// Das eigene Bild, das gerade auf der Grafikkarte liegt
     /// Kennung, ob in eigenen Farben, und das Bild
     foto: Option<(String, bool, Tex)>,
+    /// Womit der stehende Grund zuletzt gezeichnet wurde. Steht dasselbe an, bleibt er
+    grund_fuer: Option<GrundFuer>,
+    /// Welcher Hintergrund zuletzt dran war und seit wann
+    grund_art: (usize, f64),
 }
+/// Look, Nummer seiner letzten Aenderung, Schritt der Wolken, hell, alte Looks
+type GrundFuer = (usize, u64, i64, f32, [f32; 3]);
 /// So lange blendet ein Hintergrund in den naechsten
 const WECHSEL: f64 = 0.6;
+/// Der alte Grund liegt mit `set_blend_constant` darueber
+const DARUEBER: BlendState = BlendState {
+    color: BlendComponent { src_factor: BlendFactor::Constant, dst_factor: BlendFactor::OneMinusConstant, operation: BlendOperation::Add },
+    alpha: BlendComponent { src_factor: BlendFactor::Zero, dst_factor: BlendFactor::One, operation: BlendOperation::Add },
+};
 
 fn neu_tex(dev: &Device, name: &str, w: u32, h: u32, stufen: u32, fmt: TextureFormat) -> Tex {
     let (w, h) = (w.max(1), h.max(1));
@@ -249,7 +301,11 @@ fn quelle(name: &str) -> String {
     #[cfg(debug_assertions)]
     if let Ok(d) = std::env::var("KZ_SHADER") {
         if let Ok(t) = std::fs::read_to_string(std::path::Path::new(&d).join(name)) {
-            return t;
+            return match name {
+                "ton.wgsl" => crate::palette::ton_wgsl() + &t,
+                "polar.wgsl" => crate::looks::stoffe_wgsl() + &t,
+                _ => t,
+            };
         }
     }
     match name {
@@ -257,7 +313,9 @@ fn quelle(name: &str) -> String {
         "bilder.wgsl" => include_str!("../shader/bilder.wgsl"),
         "grund.wgsl" => include_str!("../shader/grund.wgsl"),
         "form.wgsl" => include_str!("../shader/form.wgsl"),
-        "polar.wgsl" => include_str!("../shader/polar.wgsl"),
+        "polar.wgsl" => return crate::looks::stoffe_wgsl() + include_str!("../shader/polar.wgsl"),
+        "looks_grund.wgsl" => include_str!("../shader/looks_grund.wgsl"),
+        "ton.wgsl" => return crate::palette::ton_wgsl() + include_str!("../shader/ton.wgsl"),
         "laub.wgsl" => include_str!("../shader/laub.wgsl"),
         "jahreszeit.wgsl" => include_str!("../shader/jahreszeit.wgsl"),
         _ => include_str!("../shader/ende.wgsl"),
@@ -269,6 +327,18 @@ const ADDIEREN: BlendState = BlendState {
     color: BlendComponent { src_factor: BlendFactor::One, dst_factor: BlendFactor::One, operation: BlendOperation::Add },
     alpha: BlendComponent { src_factor: BlendFactor::One, dst_factor: BlendFactor::One, operation: BlendOperation::Add },
 };
+
+thread_local! {
+    /// Hier zeichnet gerade die Grafik: Ein Abbruch wird aufgefangen und braucht keine Meldung
+    pub static GESCHUETZT: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+/// egui-wgpu bricht ab, wenn die Karte mitten im Bild wegfaellt
+pub fn geschuetzt<T>(tun: impl FnOnce() -> T) -> Result<T, String> {
+    GESCHUETZT.set(true);
+    let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(tun));
+    GESCHUETZT.set(false);
+    r.map_err(|e| e.downcast::<String>().map_or_else(|_| "Abbruch beim Zeichnen".into(), |t| *t))
+}
 
 impl Grafik {
     /// `fenster`: Ziel fuer die Anzeige; ohne Fenster wird nur in Bilder gezeichnet.
@@ -294,15 +364,15 @@ impl Grafik {
         }))
         .map_err(|e| format!("Grafikkarte: {e}"))?;
 
-        let weg = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
-        let w = weg.clone();
-        dev.set_device_lost_callback(move |_, _| w.store(true, std::sync::atomic::Ordering::SeqCst));
+        let weg = std::sync::Arc::new(std::sync::OnceLock::new());
+        let (w, karte) = (weg.clone(), adapter.get_info().name);
+        dev.set_device_lost_callback(move |_, warum| _ = w.set(format!("{karte}: {warum}")));
         // Im Fenster kommen nach einer verlorenen Karte noch Fehler hinterher, und wgpu beendet dabei sonst das Programm, bevor es neu starten kann
         if flaeche.is_some() {
             let w = weg.clone();
             dev.on_uncaptured_error(std::sync::Arc::new(move |e: wgpu::Error| {
                 eprintln!("Grafik: {e}");
-                w.store(true, std::sync::atomic::Ordering::SeqCst);
+                let _ = w.set(e.to_string());
             }));
         }
 
@@ -341,8 +411,8 @@ impl Grafik {
         let bgl_ende = dev.create_bind_group_layout(&BindGroupLayoutDescriptor { label: Some("ende"), entries: &[uni(0), bild(1), abt(2), bild(3)] });
         let bgl_zeit = dev.create_bind_group_layout(&BindGroupLayoutDescriptor { label: Some("zeit"), entries: &[uni(0), bild(1)] });
 
-        let modul = |n: &str, vor: &[&str]| dev.create_shader_module(ShaderModuleDescriptor { label: Some(n), source: ShaderSource::Wgsl((vor.iter().map(|v| quelle(v)).collect::<String>() + &quelle(n)).into()) });
-        let (m_grund, m_bilder, m_form, m_ende) = (modul("grund.wgsl", &["kopf.wgsl"]), modul("bilder.wgsl", &["kopf.wgsl"]), modul("form.wgsl", &["laub.wgsl", "polar.wgsl"]), modul("ende.wgsl", &[]));
+        let modul = |n: &str, vor: &[&str]| modul(&dev, n, vor);
+        let (m_grund, m_bilder, m_form, m_ende) = (modul("grund.wgsl", &["ton.wgsl", "kopf.wgsl"]), modul("bilder.wgsl", &["kopf.wgsl"]), modul("form.wgsl", &["ton.wgsl", "laub.wgsl", "polar.wgsl"]), modul("ende.wgsl", &[]));
         let m_zeit = modul("jahreszeit.wgsl", &["laub.wgsl"]);
 
         let bau = |name: &str, m: &ShaderModule, bgl: &BindGroupLayout, fs: &str, fmt: TextureFormat, blend: Option<BlendState>, formen: bool| bauen(&dev, name, m, bgl, fs, fmt, blend, if formen { Punkte::Formen } else { Punkte::Vollbild });
@@ -367,6 +437,7 @@ impl Grafik {
         });
         let puffer = |n: &str, g: usize, nutz: BufferUsages| dev.create_buffer(&BufferDescriptor { label: Some(n), size: g as u64, usage: nutz | BufferUsages::COPY_DST, mapped_at_creation: false });
         let u_grund = puffer("u_grund", std::mem::size_of::<GrundWerte>(), BufferUsages::UNIFORM);
+        let u_look = [0, 1].map(|_| puffer("u_look", std::mem::size_of::<LookWerte>(), BufferUsages::UNIFORM));
         let u_form = [0, 1, 2].map(|_| puffer("u_form", std::mem::size_of::<BildWerte>(), BufferUsages::UNIFORM));
         let u_ende = puffer("u_ende", std::mem::size_of::<EndeWerte>(), BufferUsages::UNIFORM);
         let u_zeit = puffer("u_zeit", std::mem::size_of::<ZeitWerte>(), BufferUsages::UNIFORM);
@@ -377,8 +448,8 @@ impl Grafik {
         Ok((
             Self {
                 weg,
-                adapter, dev, queue, bgl_grund, bgl_form, bgl_ende, bgl_zeit, m_bilder, hintergruende: Default::default(), p_grund, p_klein, p_hell, p_gross, p_form, p_kopie, p_ende, p_polar, p_zeit, format, abtaster,
-                u_grund, u_form, u_ende, u_zeit, faellt: None, formen, egui, leer, schirm, ziel: None, rauch_bild: (-1, 0), wechsel: (-9.0, 0.0, 0.0), foto: None,
+                adapter, dev, queue, bgl_grund, bgl_form, bgl_ende, bgl_zeit, m_bilder, hintergruende: Default::default(), p_grund, p_klein, p_hell, p_gross, p_form, p_kopie, p_ende, p_polar, m_grund, m_looks: None, p_looks: Default::default(), p_darueber: None, p_zeit, format, abtaster,
+                u_grund, u_look, u_form, u_ende, u_zeit, faellt: None, formen, egui, leer, schirm, ziel: None, rauch_bild: (-1, 0), wechsel: (-9.0, 0.0, 0.0), foto: None, grund_fuer: None, grund_art: (0, -9.0),
             },
             flaeche,
         ))
@@ -396,6 +467,7 @@ impl Grafik {
             rauch: neu_tex(d, "rauch", 1, 1, 1, HDR),
             alt: neu_tex(d, "rauch", 1, 1, 1, HDR),
             grund: neu_tex(d, "grund", w, h, 1, HDR),
+            grund_alt: None,
             weich: neu_tex(d, "weich", hw, hh, STUFEN, HDR),
             szene: neu_tex(d, "szene", w, h, 1, HDR),
             kopie: neu_tex(d, "kopie", w, h, 1, HDR),
@@ -403,15 +475,19 @@ impl Grafik {
             schein: neu_tex(d, "schein", hw, hh, SCHEIN_STUFEN, HDR),
         });
         self.rauch_bild = (-1, 0);
+        self.grund_fuer = None;
         self.wechsel.0 = -9.0;
     }
 
     fn bg_grund(&self, t: &TextureView, t2: &TextureView) -> BindGroup {
+        self.bg_grund_mit(&self.u_grund, t, t2)
+    }
+    fn bg_grund_mit(&self, u: &Buffer, t: &TextureView, t2: &TextureView) -> BindGroup {
         self.dev.create_bind_group(&BindGroupDescriptor {
             label: None,
             layout: &self.bgl_grund,
             entries: &[
-                BindGroupEntry { binding: 0, resource: self.u_grund.as_entire_binding() },
+                BindGroupEntry { binding: 0, resource: u.as_entire_binding() },
                 BindGroupEntry { binding: 1, resource: BindingResource::TextureView(t) },
                 BindGroupEntry { binding: 2, resource: BindingResource::Sampler(&self.abtaster) },
                 BindGroupEntry { binding: 3, resource: BindingResource::TextureView(t2) },
@@ -428,6 +504,85 @@ impl Grafik {
         rp.set_pipeline(p);
         rp.set_bind_group(0, &bg, &[]);
         rp.draw(0..3, 0..1);
+    }
+
+    /// Der stehende Grund und sein weiches Bild. Ein Look, der sich nicht aendert, kostet hier nichts
+    fn grund_polar(&mut self, enc: &mut CommandEncoder, a: &Auftrag, p: &Polar) {
+        let look = p.look.filter(|l| l.kraft > 0.5);
+        let art = look.map_or(0, |l| l.art);
+        // Wolken und Nordlicht ziehen in Schritten, die kleiner sind als ein Punkt. Ohne Grafikkarte stehen sie
+        let takt = if self.adapter.get_info().device_type == DeviceType::Cpu { 1e6 } else { [0.0, 2.0, 0.0, 0.0, 1.0, 0.0, 0.0][art] };
+        let schritt = if takt > 0.0 { (a.hg_zeit / takt) as i64 } else { 0 };
+        let z = self.ziel.as_mut().unwrap();
+        // Ein anderer Hintergrund: Der bisherige bleibt liegen und blendet aus
+        if art != self.grund_art.0 {
+            let da = self.grund_fuer.is_some() && !a.still_ganz;
+            if da {
+                let grund = neu_tex(&self.dev, "grund", z.w, z.h, 1, HDR);
+                let weich = neu_tex(&self.dev, "weich", z.weich.w, z.weich.h, STUFEN, HDR);
+                z.grund_alt = Some([std::mem::replace(&mut z.grund, grund), std::mem::replace(&mut z.weich, weich)]);
+            }
+            self.grund_art = (art, if da { a.zeit } else { -9.0 });
+        }
+        let rest = 1.0 - ((a.zeit - self.grund_art.1) / WECHSEL).clamp(0.0, 1.0);
+        let rest = rest * rest * (3.0 - 2.0 * rest);
+        let fuer = (art, look.map_or(0, |l| l.nr), schritt, if art == 0 { a.hell } else { 0.0 }, if art == 0 { p.ton } else { [0.0; 3] });
+        if self.grund_fuer == Some(fuer) {
+            return;
+        }
+        // Solange noch etwas ausblendet, gilt das Bild nur einmal
+        self.grund_fuer = (rest <= 0.0).then_some(fuer);
+        if rest <= 0.0 {
+            z.grund_alt = None;
+        }
+        if let Some(l) = look {
+            let p = &mut self.p_looks[art - 1];
+            if p.is_none() {
+                let name = crate::looks::NEUE[art - 1];
+                let m = self.m_looks.get_or_insert_with(|| modul(&self.dev, "looks_grund.wgsl", &["kopf.wgsl"]));
+                *p = Some(bauen(&self.dev, name, m, &self.bgl_grund, &format!("fs_{name}"), HDR, None, Punkte::Vollbild));
+            }
+            for (i, u) in self.u_look.iter().enumerate() {
+                let w = LookWerte { grund: l.farben.grund, punkte: [z.w as f32 / a.ppp, z.h as f32 / a.ppp], zeit: schritt as f32 * takt, weich: i as f32 };
+                self.queue.write_buffer(u, 0, bytemuck::bytes_of(&w));
+            }
+        }
+        let z = self.ziel.as_ref().unwrap();
+        if z.grund_alt.is_some() {
+            self.p_darueber.get_or_insert_with(|| bauen(&self.dev, "darueber", &self.m_grund, &self.bgl_grund, "fs_kopie", HDR, Some(DARUEBER), Punkte::Vollbild));
+        }
+        let ziele = [&z.grund.sicht, &z.weich.stufen[0]];
+        for (i, nach) in ziele.into_iter().enumerate() {
+            match self.p_looks.get(art.wrapping_sub(1)).and_then(|p| p.as_ref()) {
+                None if i == 0 => self.vollbild(enc, "polar", &self.p_polar, &self.leer.sicht, nach, false),
+                None => self.vollbild(enc, "weich", &self.p_klein, &z.grund.sicht, nach, false),
+                Some(p) => {
+                    let bg = self.bg_grund_mit(&self.u_look[i], &self.leer.sicht, &self.leer.sicht);
+                    let mut rp = beginne(enc, "look", nach, false);
+                    rp.set_pipeline(p);
+                    rp.set_bind_group(0, &bg, &[]);
+                    rp.draw(0..3, 0..1);
+                }
+            }
+        }
+        // Erst jetzt, sonst kaeme der scharfe alte Grund mit ins weiche Bild. Hinter dem Glas sind Himmel und Nordlicht dunkler
+        if let (Some(alt), Some(p)) = (&z.grund_alt, &self.p_darueber) {
+            for (alt, nach) in alt.iter().zip(ziele) {
+                let bg = self.bg_grund(&alt.stufen[0], &self.leer.sicht);
+                let mut rp = beginne(enc, "look", nach, true);
+                rp.set_pipeline(p);
+                rp.set_bind_group(0, &bg, &[]);
+                rp.set_blend_constant(Color { r: rest, g: rest, b: rest, a: rest });
+                rp.draw(0..3, 0..1);
+            }
+        }
+        self.weich_stufen(enc, &z.weich, 1);
+    }
+    /// Jede Stufe halb so gross wie die vorige
+    fn weich_stufen(&self, enc: &mut CommandEncoder, t: &Tex, ab: usize) {
+        for i in ab..STUFEN as usize {
+            self.vollbild(enc, "weich", &self.p_klein, &t.stufen[i - 1], &t.stufen[i], false);
+        }
     }
 
     /// Zeichnet ein Bild nach `nach` (Groesse w×h, Format `self.format`).
@@ -489,6 +644,7 @@ impl Grafik {
             let z = self.ziel.as_ref().unwrap();
             [z.rauch.w as f32, z.rauch.h as f32]
         };
+        let ton = a.polar.map_or([0.0; 4], |p| [p.ton[0], p.ton[1], p.ton[2], 0.0]);
         let gw = GrundWerte {
             res: rauch_res,
             zeit: a.hg_zeit,
@@ -504,10 +660,22 @@ impl Grafik {
             wechsel: neu * neu * (3.0 - 2.0 * neu),
             bunt: self.wechsel.2,
             bunt_alt: self.wechsel.1,
+            ton,
         };
         self.queue.write_buffer(&self.u_grund, 0, bytemuck::bytes_of(&gw));
+        // Die alten Looks und die aus looks.rs gehen hier ineinander ueber
+        let mut st = Stoffe::alt(a.hell, a.farbton);
+        if let Some(l) = a.polar.and_then(|p| p.look).filter(|l| l.kraft > 0.0) {
+            // Farbtoene gehen auf dem kurzen Weg ineinander ueber
+            for (a, b) in st.dreh.iter_mut().zip(l.farben.stoffe.dreh) {
+                *a += (b - *a).round();
+            }
+            st = st.gemischt(&l.farben.stoffe, l.kraft);
+            // Der Grund wechselt erst auf halbem Weg. Bis der helle Himmel ganz weg ist, bleibt hinter dem Glas das weiche, dunklere Bild
+            st.glas_decke[3] = l.farben.stoffe.glas_decke[3] * (l.kraft * 20.0).min(1.0);
+        }
         for (i, u) in self.u_form.iter().enumerate() {
-            let bw = BildWerte { groesse: [w as f32, h as f32], ppp: a.ppp, zeit: uhr, zeiger: a.zeiger, zeiger_an: a.zeiger_an, phase: i as f32, roehre: a.roehre, modus: [a.hell, a.farbton, a.roehre_kraft, crate::palette::warnt_gelb(a.farbton * 360.0) as u8 as f32], relief: [a.relief[0], a.relief[1], a.relief[2], a.polar.is_some() as u8 as f32] };
+            let bw = BildWerte { groesse: [w as f32, h as f32], ppp: a.ppp, zeit: uhr, zeiger: a.zeiger, zeiger_an: a.zeiger_an, phase: i as f32, roehre: a.roehre, modus: [a.hell, a.farbton, a.roehre_kraft, crate::palette::warnt_gelb(a.farbton * 360.0) as u8 as f32], relief: [a.relief[0], a.relief[1], a.relief[2], a.polar.is_some() as u8 as f32], ton, st };
             self.queue.write_buffer(u, 0, bytemuck::bytes_of(&bw));
         }
         self.queue.write_buffer(&self.u_ende, 0, bytemuck::bytes_of(&EndeWerte { schein: 0.62 * a.schein, zeit: uhr, deckkraft: a.deckkraft, frei: 0.0 }));
@@ -534,6 +702,11 @@ impl Grafik {
             let s = if i == 2 { &sd_schirm } else { &sd };
             vorher.extend(self.egui[i].update_buffers(&self.dev, &self.queue, &mut enc, a.lagen[i], s));
         }
+        if let Some(p) = &a.polar {
+            self.grund_polar(&mut enc, a, p);
+        } else {
+            self.grund_fuer = None;
+        }
         let z = self.ziel.as_ref().unwrap();
 
         // Rauch nur 30-mal je Sekunde neu rechnen
@@ -542,14 +715,10 @@ impl Grafik {
             let foto = self.foto.as_ref().filter(|_| hg.foto.is_some()).map_or(&self.leer.sicht, |f| &f.2.sicht);
             self.vollbild(&mut enc, "rauch", &self.hintergruende[programm], foto, &z.rauch.sicht, false);
         }
-        if a.polar.is_some() {
-            self.vollbild(&mut enc, "polar", &self.p_polar, &self.leer.sicht, &z.grund.sicht, false);
-        } else {
+        if a.polar.is_none() {
             self.vollbild2(&mut enc, "grund", &self.p_grund, [&z.rauch.sicht, &z.alt.sicht], &z.grund.sicht, false);
-        }
-        self.vollbild(&mut enc, "weich", &self.p_klein, &z.grund.sicht, &z.weich.stufen[0], false);
-        for i in 1..STUFEN as usize {
-            self.vollbild(&mut enc, "weich", &self.p_klein, &z.weich.stufen[i - 1], &z.weich.stufen[i], false);
+            self.vollbild(&mut enc, "weich", &self.p_klein, &z.grund.sicht, &z.weich.stufen[0], false);
+            self.weich_stufen(&mut enc, &z.weich, 1);
         }
 
         // Schirmbild
@@ -751,6 +920,9 @@ enum Punkte {
     /// Rechtecke, die der Shader selbst ausrechnet
     Ecken,
 }
+fn modul(dev: &Device, n: &str, vor: &[&str]) -> ShaderModule {
+    dev.create_shader_module(ShaderModuleDescriptor { label: Some(n), source: ShaderSource::Wgsl((vor.iter().map(|v| quelle(v)).collect::<String>() + &quelle(n)).into()) })
+}
 #[allow(clippy::too_many_arguments)]
 fn bauen(dev: &Device, name: &str, m: &ShaderModule, bgl: &BindGroupLayout, fs: &str, fmt: TextureFormat, blend: Option<BlendState>, punkte: Punkte) -> RenderPipeline {
     let lay = dev.create_pipeline_layout(&PipelineLayoutDescriptor { label: Some(name), bind_group_layouts: &[Some(bgl)], immediate_size: 0 });
@@ -778,12 +950,23 @@ fn bauen(dev: &Device, name: &str, m: &ShaderModule, bgl: &BindGroupLayout, fs: 
 mod tests {
     #[test]
     fn verlorene_karte_wird_bemerkt() {
-        use std::sync::atomic::Ordering::SeqCst;
         // Der Baurechner hat vielleicht keine
         let Ok((g, _)) = super::Grafik::neu(None) else { return };
-        assert!(!g.weg.load(SeqCst));
+        assert!(g.weg.get().is_none());
         g.dev.destroy();
         let _ = g.dev.poll(wgpu::PollType::wait_indefinitely());
-        assert!(g.weg.load(SeqCst));
+        assert!(g.weg.get().is_some());
+    }
+    #[test]
+    fn ausfall_mitten_im_bild_wird_aufgefangen() {
+        let Ok((mut g, _)) = super::Grafik::neu(None) else { return };
+        g.dev.on_uncaptured_error(std::sync::Arc::new(|_| {}));
+        g.dev.destroy();
+        let mesh = egui::Mesh { indices: vec![0, 1, 2], vertices: vec![egui::epaint::Vertex::default(); 3], ..Default::default() };
+        let lage = [egui::ClippedPrimitive { clip_rect: egui::Rect::EVERYTHING, primitive: egui::epaint::Primitive::Mesh(mesh) }];
+        let mut enc = g.dev.create_command_encoder(&Default::default());
+        let sd = super::ScreenDescriptor { size_in_pixels: [8, 8], pixels_per_point: 1.0 };
+        assert!(super::geschuetzt(|| g.egui[0].update_buffers(&g.dev, &g.queue, &mut enc, &lage, &sd)).is_err());
+        assert!(!super::GESCHUETZT.get());
     }
 }

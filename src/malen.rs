@@ -31,7 +31,7 @@ pub fn c32(f: Farbe) -> Color32 {
     Color32::from_rgba_premultiplied(b(f[0] * a), b(f[1] * a), b(f[2] * a), b(a))
 }
 
-pub use crate::palette::{auf_glut, auf_kappe, balken, fein, funke, glut, glut2, gut, hell, kopf, t1, t2, t3, tief, warm, wichtig};
+pub use crate::palette::{auf_glut, auf_kappe, balken, fein, funke, glut, glut2, gut, hell, kopf, t1, t2, t3, tief, warm, warnung, wichtig};
 
 #[derive(Clone, Copy, PartialEq)]
 pub enum Art {

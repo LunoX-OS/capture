@@ -16,6 +16,18 @@
 #define Autostart2 "Lunox-Capture"
 #include "lunox.iss"
 
+#ifndef Probe
+[Setup]
+; Sagt Windows am Ende, dass sich Zuordnungen geaendert haben
+ChangesAssociations=yes
+
+[Registry]
+; Win+Umschalt+S schaltet das Programm selbst, siehe src/schnippen.rs. Hier geht nur alles davon mit weg.
+Root: HKCU; Subkey: "Software\RegisteredApplications"; ValueType: none; ValueName: "{#Name}"; Flags: dontcreatekey uninsdeletevalue
+Root: HKCU; Subkey: "Software\Lunox-Capture"; ValueType: none; Flags: dontcreatekey uninsdeletekey
+Root: HKCU; Subkey: "Software\Classes\Lunox-Capture.Screenshot"; ValueType: none; Flags: dontcreatekey uninsdeletekey
+#endif
+
 [Setup]
 ; Bilder im Fenster des Setups
 WizardImageFile=seite.png

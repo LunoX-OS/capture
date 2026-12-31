@@ -3,12 +3,13 @@
 //! sonst 30-mal je Sekunde fuer den Hintergrund (der von „Polarlicht“ steht), verdeckt oder verkleinert gar nicht.
 
 use crate::daten::Orte;
-use crate::gpu::{Auftrag, Grafik};
+use crate::gpu::{geschuetzt, Auftrag, Grafik};
 use crate::name::NAME;
 use crate::ui::{App, Wunsch, KOPF_H};
 use egui::{pos2, Pos2, Rect, ViewportId};
 use raw_window_handle::{HasWindowHandle, RawWindowHandle};
 use std::cell::{Cell, RefCell};
+use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 use windows::core::HSTRING;
@@ -67,7 +68,7 @@ struct Programm {
     zuletzt: Instant,
     /// Zeit des bewegten Hintergrunds, laeuft nur, solange man ihn sieht
     hg_zeit: f64,
-    /// Uhr fuer Schnee und Laub, steht mit ihnen, und wann sie zuletzt weiterging
+    /// Uhr fuer Schnee, Laub und Wolken, steht mit ihnen, und wann sie zuletzt weiterging
     fall: (f64, Instant),
     /// Der PC laeuft vom Akku, oder ein Spiel ist vorne: Dann faellt nichts
     schonen: bool,
@@ -77,6 +78,8 @@ struct Programm {
     regung: Instant,
     /// Eingabe seit dem letzten Bild
     dran: bool,
+    /// So viele Bilder kamen schon auf den Schirm
+    bilder: u32,
     fehler: Option<String>,
     messen: Option<Vec<[f32; 3]>>,
     ruhig: bool,
@@ -131,6 +134,7 @@ pub fn laufen(s: Schalter) -> Result<(), String> {
         geprueft: n,
         regung: n,
         dran: true,
+        bilder: 0,
         fehler: None,
         messen: messen.then(Vec::new),
         ruhig,
@@ -233,7 +237,7 @@ impl Programm {
         if self.schonen { 0.0 } else { self.app.fall_tempo() as f64 }
     }
     fn fall_weiter(&mut self, jetzt: Instant) {
-        self.fall = (self.fall.0 + (jetzt - self.fall.1).as_secs_f64().min(0.1) * self.fall_tempo(), jetzt);
+        self.fall = (self.fall.0 + (jetzt - self.fall.1).as_secs_f64().min(0.6) * self.fall_tempo(), jetzt);
     }
     /// Nur was vor dem stehenden Bild faellt, einen Schritt weiter
     fn fall_bild(&mut self, jetzt: Instant) {
@@ -247,18 +251,22 @@ impl Programm {
         }
     }
 
+    /// Die Grafikkarte ist weg: einmal von vorn. Passiert es gleich nach dem Start wieder, hilft das nicht.
+    /// Ohne Grafikkarte dauert ein Bild auch mal Sekunden, darum zaehlen Zeit und Bilder
+    fn ausfall(&mut self, el: &ActiveEventLoop, warum: &str) {
+        self.app.sichern();
+        if self.bilder < 60 || self.start.elapsed().as_secs() < 20 || !crate::daten::fassung::von_vorn(&crate::daten::fassung::startworte()) {
+            self.fehler = Some(format!("Der Grafiktreiber antwortet nicht mehr. Starte den PC neu oder aktualisiere den Treiber.\n\n{warum}"));
+        }
+        el.exit();
+    }
+
     fn bild(&mut self, el: &ActiveEventLoop) {
         let nah = self.nah();
         self.fall_weiter(Instant::now());
         let Some(o) = &mut self.offen else { return };
-        if o.grafik.weg.load(std::sync::atomic::Ordering::SeqCst) {
-            // Einmal von vorn. Passiert es gleich nach dem Start wieder, hilft das nicht
-            self.app.sichern();
-            if self.start.elapsed().as_secs() < 20 || !crate::daten::fassung::von_vorn(&crate::daten::fassung::startworte()) {
-                self.fehler = Some("Der Grafiktreiber antwortet nicht mehr. Starte den PC neu oder aktualisiere den Treiber.".into());
-            }
-            el.exit();
-            return;
+        if let Some(warum) = o.grafik.weg.get().cloned() {
+            return self.ausfall(el, &warum);
         }
         let g = o.fenster.inner_size();
         // Klein in der Taskleiste misst das Fenster nur noch einen Streifen: dann nichts zeichnen und nichts umordnen
@@ -338,7 +346,8 @@ impl Programm {
             formen: [&formen[0], &formen[1], &formen[2]],
             lagen: [&lagen[0], &lagen[1], &lagen[2], &lagen[3]],
             delta: &aus.textures_delta,
-            hg_zeit: (40.0 + (self.hg_zeit - 40.0) * hg.1 as f64) as f32,
+            // Wolken und Nordlicht gehen mit der Uhr der Jahreszeit und stehen mit ihr
+            hg_zeit: if self.app.polar() { self.fall.0 as f32 } else { (40.0 + (self.hg_zeit - 40.0) * hg.1 as f64) as f32 },
             hg_staerke: hg.0,
             hg_deckel: self.app.deckel,
             plasma: wirkung.plasma,
@@ -350,8 +359,10 @@ impl Programm {
             roehre_kraft: wirkung.roehre,
             polar: self.app.polar_werte(self.fall.0 as f32),
             still: self.app.ruht(),
+            still_ganz: self.app.still(),
         };
-        match ziel {
+        self.bilder = self.bilder.saturating_add(ziel.is_some() as u32);
+        let gemalt = geschuetzt(|| match ziel {
             Some(f) => {
                 let s = f.texture.create_view(&Default::default());
                 o.grafik.zeichne(&s, g.width, g.height, &auftrag);
@@ -359,6 +370,10 @@ impl Programm {
                 o.grafik.queue.present(f);
             }
             None => o.grafik.nur_schrift(&aus.textures_delta),
+        });
+        if let Err(e) = gemalt {
+            let warum = o.grafik.weg.get().cloned().unwrap_or(e);
+            return self.ausfall(el, &warum);
         }
         if let Some(m) = self.messen.as_mut().filter(|_| bewegt && o.gezeigt) {
             m.push([dt as f32 * 1000.0, gerechnet.as_secs_f32() * 1000.0, (jetzt.elapsed() - gewartet).as_secs_f32() * 1000.0]);
@@ -368,6 +383,20 @@ impl Programm {
             self.regung = Instant::now();
             o.fenster.set_visible(true);
             crate::daten::fassung::bereit(&self.kennung);
+            if o.grafik.adapter.get_info().device_type == wgpu::DeviceType::Cpu && !self.ruhig {
+                // Abgeschickt ist das erste Bild schon. Fertig gemalt ist es erst, wenn das hier ankommt
+                let (da, dev, weg) = (Arc::new(AtomicBool::new(false)), o.grafik.dev.clone(), o.grafik.weg.clone());
+                let d = da.clone();
+                o.grafik.queue.on_submitted_work_done(move || d.store(true, Relaxed));
+                std::thread::spawn(move || {
+                    std::thread::sleep(Duration::from_secs(30));
+                    // Malt gerade niemand, holt sonst keiner die Antwort ab
+                    let _ = dev.poll(wgpu::PollType::Poll);
+                    if !da.load(Relaxed) && weg.get().is_none() {
+                        crate::kasten(MB_ICONINFORMATION, &format!("{NAME} findet auf diesem PC keine Grafikkarte, deshalb muss der Prozessor das Bild malen. Das kann ein paar Minuten dauern.\n\nBleibt das Fenster leer, hilft meist ein aktueller Grafiktreiber."));
+                    }
+                });
+            }
             // Erst jetzt: Vorher koennte die vorige Fassung noch zurueckkommen
             let (daten, mit, sagen) = (self.orte.daten.clone(), self.mit.clone(), self.app.sagen());
             std::thread::spawn(move || {

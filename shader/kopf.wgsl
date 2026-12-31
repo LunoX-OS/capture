@@ -15,6 +15,7 @@ struct Grund {
   wechsel: f32,        // 0 noch der vorige Hintergrund, 1 nur noch der neue
   bunt: f32,           // 1: eigenes Bild in seinen eigenen Farben
   bunt_alt: f32,
+  ton: vec4<f32>,      // Look auf dem Grund von „Polarlicht“, siehe ton.wgsl
 };
 @group(0) @binding(0) var<uniform> g: Grund;
 @group(0) @binding(1) var t: texture_2d<f32>;

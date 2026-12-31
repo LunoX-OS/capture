@@ -553,7 +553,7 @@ impl App {
                 griff::zeigen(&d.pfad);
             }
         }
-        if self.pille(ui, Id::unique("weg"), q(false, u), Some("papierkorb"), if loescht { "Wirklich?" } else { "Löschen" }, loescht, 13.5) {
+        if self.warnpille(ui, Id::unique("weg"), q(false, u), Some("papierkorb"), if loescht { "Wirklich?" } else { "Löschen" }, loescht, 13.5) {
             if let Some(d) = self.fertig_benannt() {
                 if teile::bestaetigt(self.zeit, bis) { self.loeschen(&d) } else { self.regal.weg = Some((d.pfad, self.zeit + teile::RUECKFRAGE)) }
             }

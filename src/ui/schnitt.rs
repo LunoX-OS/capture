@@ -153,7 +153,7 @@ impl App {
         let m = self.z.mit(k, vec2(0.0, 10.0 * (1.0 - k)));
         let fragt = offen && self.zeit < weg;
         let q = Rect::from_min_size(pos2(r.left() + 16.0, r.top() + 14.0), vec2(if fragt { 150.0 } else { 104.0 }, 36.0));
-        let mut zurueck = self.pille(ui, Id::unique("schnitt-zurueck"), q, Some("zurueck"), if fragt { "Verwerfen?" } else { "Zurück" }, fragt, 13.5);
+        let mut zurueck = self.warnpille(ui, Id::unique("schnitt-zurueck"), q, Some("zurueck"), if fragt { "Verwerfen?" } else { "Zurück" }, fragt, 13.5);
         // Gehaltenes Esc wiederholt sich, das ist keine Antwort auf die Rueckfrage
         zurueck |= !self.schrieb && ui.input(|i| i.events.iter().any(|e| matches!(e, egui::Event::Key { key: egui::Key::Escape, pressed: true, repeat: false, .. })));
         self.z.text_in(pos2(q.right() + 18.0, r.top() + 32.0), Align2::LEFT_CENTER, &name, stil(16.0, 620.0, kopf()), r.right() - 150.0 - q.right(), 1);

@@ -11,7 +11,9 @@ struct Bild {
   phase: f32,
   roehre: vec4<f32>,    // Einschalten 0..1, Lichtband 0..1, Tiefe des Reliefs, Truebung der Scheiben
   modus: vec4<f32>,     // hell 0..1, Farbton 0..1, Kraft der Roehre (1 normal), Warnfarbe gelb statt rot
-  relief: vec4<f32>,    // Wo das Licht herkommt (x, y), Glanz der Kanten (1 normal), frei
+  relief: vec4<f32>,    // Wo das Licht herkommt (x, y), Glanz der Kanten (1 normal), 1 in „Polarlicht“
+  ton: vec4<f32>,       // Welcher Look auf dem Grund von „Polarlicht“ liegt, siehe ton.wgsl
+  st: Stoffe,           // Alle Farben des Looks, aus looks.rs
 };
 @group(0) @binding(0) var<uniform> u: Bild;
 @group(0) @binding(1) var scharf: texture_2d<f32>;
@@ -59,7 +61,9 @@ fn drehen(c: vec3<f32>, h: f32) -> vec3<f32> {
   return nied + d * clamp(abs(fract(vec3<f32>(f, f + 0.6666667, f + 0.3333333)) * 6.0 - 3.0) - 1.0, vec3<f32>(0.0), vec3<f32>(1.0));
 }
 // Alles Warme laeuft hier durch
-fn warm(c: vec3<f32>) -> vec3<f32> { return drehen(c, u.modus.y); }
+fn warm(c: vec3<f32>) -> vec3<f32> { return drehen(c, u.st.dreh.y); }
+// Die Bildroehre darf anders leuchten als der Rest
+fn leucht(c: vec3<f32>) -> vec3<f32> { return drehen(c, u.st.dreh.z); }
 fn sd(p: vec2<f32>, h: vec2<f32>, r: f32) -> f32 {
   let q = abs(p) - h + r;
   let m = max(q, vec2<f32>(0.0));
@@ -259,8 +263,8 @@ fn drehregler(v: V) -> vec4<f32> {
   c = ueber(c, vec4<f32>(0.0, 0.0, 0.0, fall));
   let dreh = (wert * 2.7 - 135.0) * 0.017453293;
   let q = length(m - vec2<f32>(-13.0, -21.0)) / 66.0;
-  var mantel = mix(vec3<f32>(0.42, 0.42, 0.455), vec3<f32>(0.185, 0.185, 0.205), clamp(q / 0.55, 0.0, 1.0));
-  mantel = mix(mantel, vec3<f32>(0.070, 0.070, 0.078), clamp((q - 0.55) / 0.45, 0.0, 1.0));
+  var mantel = mix(u.st.mantel_a.rgb, u.st.mantel_b.rgb, clamp(q / 0.55, 0.0, 1.0));
+  mantel = mix(mantel, u.st.mantel_c.rgb, clamp((q - 0.55) / 0.45, 0.0, 1.0));
   let rille = fract((atan2(m.y, m.x) - dreh) / 6.2831853 * 48.0);
   let ring = smoothstep(35.4, 36.4, l) * (1.0 - smoothstep(40.6, 41.4, l));
   mantel = mantel * mix(1.0, mix(0.42, 1.18, smoothstep(0.30, 0.46, abs(rille - 0.5) * 2.0)), ring);
@@ -271,8 +275,8 @@ fn drehregler(v: V) -> vec4<f32> {
   let kr = atan2(m.y, m.x);
   let buer = pow(abs(cos(kr - 0.72)), 14.0) * 0.105 + pow(abs(cos(kr + 0.62)), 22.0) * 0.050;
   let fein = (rausch(vec2<f32>(l * 2.6, 3.0)) - 0.5) * 0.022;
-  var kappe = mix(vec3<f32>(0.165, 0.163, 0.176), vec3<f32>(0.088, 0.088, 0.098), clamp((m.y + 31.0) / 62.0, 0.0, 1.0));
-  kappe = kappe + vec3<f32>(1.0, 0.95, 0.90) * (buer * smoothstep(2.0, 24.0, l) + fein);
+  var kappe = mix(u.st.deckel_a.rgb, u.st.deckel_b.rgb, clamp((m.y + 31.0) / 62.0, 0.0, 1.0));
+  kappe = kappe + u.st.deckel_glanz.rgb * (buer * u.st.deckel_glanz.w * smoothstep(2.0, 24.0, l) + fein);
   let rand = exp(-pow((l - 31.6) / 0.85, 2.0));
   c = ueber(c, vec4<f32>(0.0, 0.0, 0.0, 0.55) * rand);
   c = ueber(c, vec4<f32>(kappe, 1.0) * deckw(l - 31.0, aa));
@@ -284,7 +288,7 @@ fn drehregler(v: V) -> vec4<f32> {
   let z = vec2<f32>(m.x * cs - m.y * sn, m.x * sn + m.y * cs) - vec2<f32>(0.0, -21.5);
   let dz = sd(z, vec2<f32>(2.0, 7.6), 2.0);
   let zt = mix(warm(vec3<f32>(1.0, 0.66, 0.24)), mix(vec3<f32>(1.0, 0.24, 0.20), vec3<f32>(1.0, 0.82, 0.36), u.modus.w), smoothstep(80.0, 97.0, wert) * warnt);
-  let zf = mix(zt * 1.95, vec3<f32>(0.46, 0.46, 0.50), alt);
+  let zf = mix(mix(zt * 1.95, u.st.zeiger.rgb, u.st.zeiger.w), vec3<f32>(0.46, 0.46, 0.50), alt);
   c = ueber(c, vec4<f32>(0.0, 0.0, 0.0, 0.75) * deckw(dz - 1.1, aa * 1.5));
   c = ueber(c, vec4<f32>(zf, 1.0) * deckw(dz, aa));
   c = c + vec4<f32>(zt * exp(-max(dz, 0.0) * 0.30) * 0.20 * (1.0 - alt) * step(l, 41.0), 0.0);
@@ -400,7 +404,7 @@ fn roehre(v: V) -> vec4<f32> {
   let di = sd(v.rel, hi, ri);
   let ni = richtung(v.rel, hi, ri);
   ra = ra * mix(1.0, 0.25, exp(-max(di, 0.0) * 0.55) * max(dot(ni, vec2<f32>(-0.4, -0.9)), 0.0));
-  ra = ra + warm(vec3<f32>(1.0, 0.72, 0.45)) * exp(-max(di, 0.0) * 0.75) * max(dot(ni, vec2<f32>(0.3, 0.95)), 0.0) * 0.16;
+  ra = ra + leucht(vec3<f32>(1.0, 0.72, 0.45)) * exp(-max(di, 0.0) * 0.75) * max(dot(ni, vec2<f32>(0.3, 0.95)), 0.0) * 0.16;
   if (!polar_an()) {
     c = ueber(c, vec4<f32>(ra, 1.0) * deck(d));
     let li = deck(abs(d + 0.6) - 0.6);
@@ -418,7 +422,7 @@ fn roehre(v: V) -> vec4<f32> {
     let breit = smoothstep(0.0, 0.25, an);
     let qy = q.y / max(auf, 0.006);
     let uv = vec2<f32>(q.x / max(breit, 0.02), qy) * 0.5 + 0.5;
-    var b = mix(warm(vec3<f32>(0.132, 0.064, 0.016)), warm(vec3<f32>(0.040, 0.021, 0.008)), smoothstep(0.0, 0.75, length(q * vec2<f32>(0.80, 0.95))));
+    var b = mix(leucht(vec3<f32>(0.132, 0.064, 0.016)), leucht(vec3<f32>(0.040, 0.021, 0.008)), smoothstep(0.0, 0.75, length(q * vec2<f32>(0.80, 0.95))));
     b = mix(b, vec3<f32>(0.010, 0.006, 0.004), smoothstep(0.62, 1.35, length(q)));
     b = b * auf;
     if (abs(qy) < 1.0 && abs(q.x) < breit) {
@@ -435,12 +439,12 @@ fn roehre(v: V) -> vec4<f32> {
       let band = exp(-pow((q.y - (u.roehre.y * 3.2 - 1.6)) / 0.16, 2.0));
       b = b + t * zeil * 1.42 * (1.0 + band * 0.22);
       b = b + (g1 * 0.42 + g2 * 0.46 + g3 * 0.50) * kr;
-      b = b + warm(vec3<f32>(1.0, 0.55, 0.18)) * band * 0.022 * kr;
+      b = b + leucht(vec3<f32>(1.0, 0.55, 0.18)) * band * 0.022 * kr;
       b = b * mix(1.0 - 0.07 * kr, 1.0, ze);
     }
     // Strich beim Einschalten
     let blitz = (1.0 - smoothstep(0.35, 0.95, an)) * step(0.001, an);
-    b = b + warm(vec3<f32>(1.0, 0.80, 0.50)) * exp(-abs(q.y) * mix(260.0, 9.0, auf)) * step(abs(q.x), breit) * blitz * 1.7;
+    b = b + leucht(vec3<f32>(1.0, 0.80, 0.50)) * exp(-abs(q.y) * mix(260.0, 9.0, auf)) * step(abs(q.x), breit) * blitz * 1.7;
     b = b * (1.0 - 0.34 * smoothstep(0.45, 1.25, length(q)));
     // Spiegelung auf dem Schirm
     let sp = smoothstep(0.30, -0.95, q.y + q.x * 0.22) * smoothstep(-1.12, -0.70, q.y);

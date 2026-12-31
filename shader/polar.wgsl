@@ -1,18 +1,23 @@
-// Werkstoffe des Looks „Polarlicht“: Glas, Tasten, Vertiefungen. Alle Zahlen aus dem Entwurf (WERTE.txt).
-// Davor steht laub.wgsl, danach form.wgsl. `u.relief.w` ist 1, wenn er gilt.
+// Werkstoffe des Stils „Polarlicht“: Glas, Tasten, Vertiefungen. Die Farben stehen in looks.rs und kommen als u.st.…
+// Davor stehen ton.wgsl und laub.wgsl, danach form.wgsl. `u.relief.w` ist 1, wenn er gilt.
 fn polar_an() -> bool { return u.relief.w > 0.5; }
 // Dunkel und hell, vormultipliziert
 fn dh(d: vec4<f32>, h: vec4<f32>) -> vec4<f32> { return mix(voll(d), voll(h), u.modus.x); }
-// Das Rot dreht im Farbkreis mit dem Farbton des Looks, 0 ist das Apfelrot des Entwurfs
+// Das Rot dreht im Farbkreis mit dem gewaehlten Farbton, 0 ist das Apfelrot des Entwurfs. Die Looks aus looks.rs bringen ihre Hauptfarbe fertig mit
 fn rot_(c: vec3<f32>) -> vec3<f32> {
   let hoch = max(c.r, max(c.g, c.b));
   let nied = min(c.r, min(c.g, c.b));
   let d = hoch - nied;
-  if (d < 0.00001 || u.modus.y == 0.0) { return c; }
+  if (d < 0.00001 || u.st.dreh.x == 0.0) { return c; }
   var t = (c.r - c.g) / d + 4.0;
   if (hoch == c.r) { t = (c.g - c.b) / d; } else if (hoch == c.g) { t = (c.b - c.r) / d + 2.0; }
-  let f = fract(t / 6.0 + u.modus.y + 1.0);
+  let f = fract(t / 6.0 + u.st.dreh.x + 1.0);
   return nied + d * clamp(abs(fract(vec3<f32>(f, f + 0.6666667, f + 0.3333333)) * 6.0 - 3.0) - 1.0, vec3<f32>(0.0), vec3<f32>(1.0));
+}
+// Im Ton des Looks, `an` 0: bleibt, wie es ist
+fn ton4(c: vec4<f32>, an: f32) -> vec4<f32> {
+  if (c.a < 0.0005) { return c; }
+  return vec4<f32>(ton3(c.rgb / c.a, u.ton.xyz * an) * c.a, c.a);
 }
 fn rot4(c: vec4<f32>) -> vec4<f32> { return vec4<f32>(rot_(c.rgb), c.a); }
 // Strecke eines Verlaufs wie in CSS, `r` zeigt dorthin, wo er endet
@@ -35,44 +40,61 @@ fn glas_polar(v: V) -> vec4<f32> {
   let d = sd(v.rel, h, r);
   let da = deck(d);
   let hell = u.modus.x;
-  var c = dh(vec4<f32>(0.0000, 0.0078, 0.0157, 0.4200), vec4<f32>(0.1647, 0.3647, 0.4196, 0.1700)) * heraus(v.rel, h, r, vec2<f32>(0.0, 12.0), 26.0) * min(v.p.x * 1.6, 1.0) * (1.0 - da);
-  if (d > 1.0) { return c * v.p.w; }
-  let t = strecke(v.rel, h, W165);
-  let gd = mix(mix(voll(vec4<f32>(0.6471, 0.8275, 0.8824, 0.1800)), voll(vec4<f32>(0.4392, 0.7020, 0.7804, 0.1000)), clamp(t / 0.46, 0.0, 1.0)), voll(vec4<f32>(0.4353, 0.7333, 0.8157, 0.1300)), clamp((t - 0.46) / 0.54, 0.0, 1.0));
-  let gh = voll(vec4<f32>(1.0, 1.0, 1.0, mix(mix(0.82, 0.42, clamp(t / 0.48, 0.0, 1.0)), 0.60, clamp((t - 0.48) / 0.52, 0.0, 1.0))));
-  var g = mix(gd, gh, hell);
-  if (v.c.x > 0.0) { g = ueber(vec4<f32>(mix(milch(v.pkt, 4.2), mix(vec4<f32>(0.0196, 0.1647, 0.2000, 1.0000).rgb, vec4<f32>(0.8627, 0.9255, 0.9451, 1.0000).rgb, hell), 0.90), 1.0) * v.c.x, g); }
-  g = ueber(g, dh(vec4<f32>(0.5882, 0.8549, 0.9333, 0.1200), vec4<f32>(0.0)) * fleck(v.rel, vec2<f32>(0.76 * h.x, h.y), vec2<f32>(240.0, 60.0)));
-  g = ueber(g, dh(vec4<f32>(1.0000, 1.0000, 1.0000, 0.1300), vec4<f32>(1.0000, 1.0000, 1.0000, 0.8000)) * fleck(v.rel, vec2<f32>(-0.70 * h.x, -h.y), vec2<f32>(260.0, 70.0)));
-  g = ueber(g, dh(vec4<f32>(0.7882, 0.8902, 0.9216, 0.0350), vec4<f32>(1.0000, 1.0000, 1.0000, 0.2200)) * hinein(v.rel, h, r, vec2<f32>(0.0), 0.0, 4.0));
-  g = ueber(g, dh(vec4<f32>(0.5765, 0.8118, 0.8824, 0.3600), vec4<f32>(0.3725, 0.6706, 0.7529, 0.4200)) * hinein(v.rel, h, r, vec2<f32>(0.0, mix(-16.0, -22.0, hell)), mix(22.0, 30.0, hell), mix(-18.0, -22.0, hell)));
-  g = ueber(g, dh(vec4<f32>(1.0000, 1.0000, 1.0000, 0.3600), vec4<f32>(1.0000, 1.0000, 1.0000, 1.0000)) * hinein(v.rel, h, r, vec2<f32>(0.0, mix(16.0, 20.0, hell)), mix(22.0, 26.0, hell), mix(-19.0, -20.0, hell)));
-  // Kante: nur der Rand, das Licht kommt von oben links
-  let k = strecke(v.rel, h, W135);
-  var kd = mix(voll(vec4<f32>(0.7412, 0.9529, 0.8824, 1.0000)), voll(vec4<f32>(1.0000, 1.0000, 1.0000, 0.3400)), clamp(k / 0.09, 0.0, 1.0));
-  kd = mix(kd, voll(vec4<f32>(1.0000, 1.0000, 1.0000, 0.1000)), clamp((k - 0.09) / 0.21, 0.0, 1.0));
-  kd = mix(kd, voll(vec4<f32>(1.0000, 1.0000, 1.0000, 0.0500)), clamp((k - 0.30) / 0.32, 0.0, 1.0));
-  kd = mix(kd, voll(vec4<f32>(0.4941, 0.9137, 0.7882, 0.3400)), clamp((k - 0.62) / 0.26, 0.0, 1.0));
-  kd = mix(kd, voll(vec4<f32>(1.0000, 1.0000, 1.0000, 0.7000)), clamp((k - 0.88) / 0.12, 0.0, 1.0));
-  var kh = mix(voll(vec4<f32>(1.0000, 1.0000, 1.0000, 1.0000)), voll(vec4<f32>(1.0000, 1.0000, 1.0000, 0.8000)), clamp(k / 0.30, 0.0, 1.0));
-  kh = mix(kh, voll(vec4<f32>(0.3373, 0.5373, 0.5961, 0.2400)), clamp((k - 0.30) / 0.42, 0.0, 1.0));
-  kh = mix(kh, voll(vec4<f32>(1.0000, 1.0000, 1.0000, 1.0000)), clamp((k - 0.72) / 0.28, 0.0, 1.0));
-  let rand = deck(abs(d + 0.7) - 0.7);
-  g = ueber(g, mix(kd, kh, hell) * rand);
-  g = ueber(g, dh(vec4<f32>(0.4941, 0.9137, 0.7882, 1.0000), vec4<f32>(0.0000, 0.4745, 0.3569, 1.0000)) * rand * 0.75 * clamp(v.b.w, 0.0, 1.0));
+  var c = u.st.glas_schatten * heraus(v.rel, h, r, vec2<f32>(0.0, 12.0), 26.0) * min(v.p.x * 1.6, 1.0) * (1.0 - da);
+  if (d > 1.0) { return ton4(c, 1.0) * v.p.w; }
+  let t = strecke(v.rel, h, W165 * u.st.licht.xy);
+  let m = mix(0.46, 0.48, hell);
+  var g = mix(mix(u.st.glas_a, u.st.glas_b, clamp(t / m, 0.0, 1.0)), u.st.glas_c, clamp((t - m) / (1.0 - m), 0.0, 1.0));
+  // Liegt die Scheibe ueber anderem, ist sie dicht. Manche Looks haben hinter jeder Scheibe das weiche Bild
+  let dicht = max(v.c.x, u.st.glas_decke.w);
+  if (dicht > 0.0) { g = ueber(vec4<f32>(mix(milch(v.pkt, u.st.licht.w), u.st.glas_decke.rgb, 0.90 * v.c.x / dicht), 1.0) * dicht, g); }
+  g = ueber(g, u.st.glanz_unten * fleck(v.rel, vec2<f32>(0.76 * h.x, h.y), vec2<f32>(240.0, 60.0)));
+  g = ueber(g, u.st.glanz_oben * fleck(v.rel, vec2<f32>(-0.70 * h.x, -h.y), vec2<f32>(260.0, 70.0)));
+  g = ueber(g, u.st.glas_saum * hinein(v.rel, h, r, vec2<f32>(0.0), 0.0, 4.0));
+  g = ueber(g, u.st.innen_unten * hinein(v.rel, h, r, vec2<f32>(0.0, mix(-16.0, -22.0, hell)), mix(22.0, 30.0, hell), mix(-18.0, -22.0, hell)));
+  g = ueber(g, u.st.innen_oben * hinein(v.rel, h, r, vec2<f32>(0.0, mix(16.0, 20.0, hell)), mix(22.0, 26.0, hell), mix(-19.0, -20.0, hell)));
+  // Kante: nur der Rand, das Licht kommt von oben links oder von der Sonne
+  let k = strecke(v.rel, h, W135 * u.st.licht.xy);
+  var ka = mix(u.st.kante_0, u.st.kante_1, clamp(k / 0.09, 0.0, 1.0));
+  ka = mix(ka, u.st.kante_2, clamp((k - 0.09) / 0.21, 0.0, 1.0));
+  ka = mix(ka, u.st.kante_3, clamp((k - 0.30) / 0.32, 0.0, 1.0));
+  ka = mix(ka, u.st.kante_4, clamp((k - 0.62) / 0.10, 0.0, 1.0));
+  ka = mix(ka, u.st.kante_5, clamp((k - 0.72) / 0.16, 0.0, 1.0));
+  ka = mix(ka, u.st.kante_6, clamp((k - 0.88) / 0.12, 0.0, 1.0));
+  let rand = deck(abs(d + 0.5 * u.st.licht.z) - 0.5 * u.st.licht.z);
+  g = ueber(g, ka * rand);
+  g = ueber(g, u.st.kante_wahl * rand * 0.75 * clamp(v.b.w, 0.0, 1.0));
   c = ueber(c, g * da);
   // Im Hellen haelt eine Haarlinie die Scheibe zusammen
-  c = ueber(c, voll(vec4<f32>(0.1373, 0.3059, 0.3529, 0.1600)) * deck(abs(d - 0.25) - 0.25) * hell);
-  return c * v.p.w;
+  c = ueber(c, u.st.haarlinie * deck(abs(d - 0.25) - 0.25));
+  return ton4(c, 1.0) * v.p.w;
 }
 
 fn rotverlauf(p: vec2<f32>, h: vec2<f32>) -> vec4<f32> {
-  let t = strecke(p, h, W145);
-  let a = mix(vec4<f32>(0.9608, 0.2784, 0.2941, 1.0000).rgb, vec4<f32>(0.9412, 0.2627, 0.2902, 1.0000).rgb, u.modus.x);
-  let e = mix(vec4<f32>(0.7882, 0.0824, 0.1647, 1.0000).rgb, vec4<f32>(0.7725, 0.0706, 0.1647, 1.0000).rgb, u.modus.x);
-  let g = vec4<f32>(mix(mix(a, vec4<f32>(0.8745, 0.1412, 0.2000, 1.0000).rgb, clamp(t / 0.42, 0.0, 1.0)), e, clamp((t - 0.42) / 0.58, 0.0, 1.0)), 1.0);
-  let f = clamp(1.0 - length((p - vec2<f32>(-0.6 * h.x, -h.y)) / (vec2<f32>(1.5, 1.2) * h)) / 0.72, 0.0, 1.0);
-  return rot4(ueber(g, voll(vec4<f32>(1.0000, 0.8078, 0.5294, 0.4200)) * f));
+  let t = strecke(p, h, W145 * u.st.licht.xy);
+  let g = mix(mix(u.st.rot_a, u.st.rot_b, clamp(t / 0.42, 0.0, 1.0)), u.st.rot_c, clamp((t - 0.42) / 0.58, 0.0, 1.0));
+  let f = clamp(1.0 - length((p - vec2<f32>(-0.6 * h.x * u.st.licht.x, -h.y)) / (vec2<f32>(1.5, 1.2) * h)) / 0.72, 0.0, 1.0);
+  return rot4(ueber(g, u.st.rot_fleck * f));
+}
+// Wie sehr die Kante zum Licht zeigt, 0 bis 1
+fn zum_licht(p: vec2<f32>, h: vec2<f32>, r: f32) -> f32 {
+  let q = abs(p) - h + r;
+  let m = max(q, vec2<f32>(0.0));
+  let n = select(select(vec2<f32>(0.0, 1.0), vec2<f32>(1.0, 0.0), q.x > q.y), m / max(length(m), 0.001), length(m) > 0.001) * sign(p);
+  return clamp(dot(n, -normalize(W145 * u.st.licht.xy)), 0.0, 1.0);
+}
+// Was die Taste unter sich wirft
+fn taste_schatten(p: vec2<f32>, h: vec2<f32>, r: f32, f: f32, gr: f32) -> vec4<f32> {
+  let c = u.st.taste_licht * heraus(p, h, r, -vec2<f32>(3.0) * u.st.licht.xy * f, 9.0 * f);
+  return ueber(c, u.st.taste_schatten * heraus(p, h, r, vec2<f32>(3.5, 6.0) * u.st.licht.xy * f, mix(15.0, 20.0, gr) * f));
+}
+// Die Taste selbst, solange sie nicht gedrueckt ist
+fn taste_oben(p: vec2<f32>, h: vec2<f32>, r: f32, f: f32, gr: f32, glut: f32, a: vec4<f32>, b: vec4<f32>, naht: vec4<f32>) -> vec4<f32> {
+  let d = sd(p, h, r);
+  var g = mix(mix(a, b, strecke(p, h, W145 * u.st.licht.xy)), rotverlauf(p, h), glut);
+  g = ueber(g, mix(naht, rot4(u.st.rot_tief), glut) * hinein(p, h, r, mix(vec2<f32>(-1.5, -2.0), vec2<f32>(-2.0, -3.0), max(gr, glut)) * u.st.licht.xy * f, mix(3.0, 4.0 + 2.0 * glut, gr) * f, 0.0));
+  g = ueber(g, u.st.rot_saum * glut * hinein(p, h, r, -u.st.licht.xy, 0.0, 0.0));
+  return ueber(g, mix(u.st.taste_glanz, u.st.rot_glanz, glut) * deck(abs(d + 0.65) - 0.65) * smoothstep(0.0, 0.95, zum_licht(p, h, r)));
 }
 // Taste: p.x Glut (dann rot), p.y Zeiger, `druck` 0..1
 fn taste_polar(v: V, druck: f32) -> vec4<f32> {
@@ -84,42 +106,31 @@ fn taste_polar(v: V, druck: f32) -> vec4<f32> {
   let r = v.art.x;
   let d = sd(rel, h, r);
   let da = deck(d);
-  let hell = u.modus.x;
   let glut = v.p.x;
   let hoch = 1.0 - druck;
-  let dunkel = dh(vec4<f32>(0.0000, 0.0039, 0.0078, 0.8800), vec4<f32>(0.1804, 0.3647, 0.4157, 0.3400));
-  let licht_ = dh(vec4<f32>(0.4902, 0.6824, 0.7373, 0.4000), vec4<f32>(1.0000, 1.0000, 1.0000, 1.0000));
-  let naht = dh(vec4<f32>(0.0000, 0.0157, 0.0275, 0.5000), vec4<f32>(0.2196, 0.4235, 0.4784, 0.2000));
-  var c = licht_ * heraus(rel, h, r, -mix(vec2<f32>(4.0), vec2<f32>(6.0), gr) * f, mix(10.0, 14.0, gr) * f);
-  c = ueber(c, dunkel * heraus(rel, h, r, mix(vec2<f32>(5.0, 6.0), vec2<f32>(8.0, 9.0), gr) * f, mix(12.0, 17.0, gr) * f));
-  c = c * hoch * (1.0 - da);
-  c = ueber(c, naht * druck * deck(abs(d - 0.25) - 0.25));
+  var c = taste_schatten(rel, h, r, f, gr) * hoch * (1.0 - da);
+  c = ueber(c, u.st.taste_naht * druck * deck(abs(d - 0.25) - 0.25));
+  c = ton4(c, 1.0);
   if (d > 1.0) { return c * v.p.w; }
-  let t = strecke(rel, h, W145);
-  let a = mix(vec4<f32>(0.2392, 0.3882, 0.4275, 1.0000), vec4<f32>(0.9765, 0.9922, 0.9961, 1.0000), hell);
-  let b = mix(vec4<f32>(0.0863, 0.1961, 0.2275, 1.0000), vec4<f32>(0.8235, 0.8902, 0.9098, 1.0000), hell);
-  // Heraus
-  var g = mix(mix(a, b, t), rotverlauf(rel, h), glut);
-  g = ueber(g, mix(naht, rot4(voll(vec4<f32>(0.4314, 0.0000, 0.0706, 0.5500))), glut) * hinein(rel, h, r, mix(vec2<f32>(-1.5, -2.0), vec2<f32>(-2.0, -3.0), max(gr, glut)) * f, mix(3.0, 4.0 + 2.0 * glut, gr) * f, 0.0));
-  g = ueber(g, voll(vec4<f32>(0.9647, 0.7451, 0.4314, 0.5500)) * glut * hinein(rel, h, r, vec2<f32>(-1.0), 0.0, 0.0));
-  g = ueber(g, mix(dh(vec4<f32>(1.0000, 1.0000, 1.0000, 0.4000), vec4<f32>(1.0000, 1.0000, 1.0000, 1.0000)), voll(vec4<f32>(1.0000, 0.8784, 0.6471, 0.9500)), glut) * hinein(rel, h, r, vec2<f32>(mix(1.2, 1.5, gr)) * max(f, 0.7), 0.0, 0.0));
+  let t = strecke(rel, h, W145 * u.st.licht.xy);
+  var g = taste_oben(rel, h, r, f, gr, glut, u.st.taste_a, u.st.taste_b, u.st.taste_naht);
   // Hinein
   if (druck > 0.0) {
-    var e = mix(mix(b, a, t), rot4(mix(vec4<f32>(0.6627, 0.0588, 0.1373, 1.0000), vec4<f32>(0.8353, 0.1216, 0.1882, 1.0000), t)), glut);
-    e = ueber(e, mix(licht_, rot4(voll(vec4<f32>(1.0000, 0.5882, 0.4314, 0.5000))), glut) * hinein(rel, h, r, -mix(vec2<f32>(3.0), vec2<f32>(4.0), gr) * f, mix(7.0, 9.0, gr) * f, 0.0));
-    e = ueber(e, mix(dunkel, rot4(voll(vec4<f32>(0.2745, 0.0000, 0.0471, 0.7500))), glut) * hinein(rel, h, r, mix(vec2<f32>(4.0), vec2<f32>(5.0), gr) * f, mix(9.0, 11.0, gr) * f, 0.0));
+    var e = mix(mix(u.st.taste_b, u.st.taste_a, t), rot4(mix(u.st.rot_druck_a, u.st.rot_druck_b, t)), glut);
+    e = ueber(e, mix(u.st.druck_licht, rot4(u.st.rot_druck_licht), glut) * hinein(rel, h, r, -mix(vec2<f32>(3.0), vec2<f32>(4.0), gr) * u.st.licht.xy * f, mix(7.0, 9.0, gr) * f, 0.0));
+    e = ueber(e, mix(u.st.druck_dunkel, rot4(u.st.rot_druck_dunkel), glut) * hinein(rel, h, r, mix(vec2<f32>(4.0), vec2<f32>(5.0), gr) * u.st.licht.xy * f, mix(9.0, 11.0, gr) * f, 0.0));
     g = mix(g, e, druck);
   }
   // Unter der Maus ein Hauch heller
   g = vec4<f32>(g.rgb + (vec3<f32>(1.0) - g.rgb) * v.p.y * hoch * 0.07, g.a);
-  return ueber(c, g * da) * v.p.w;
+  return ueber(c, mix(ton4(g, 1.0), g, glut) * da) * v.p.w;
 }
 // Gewaehlte Zeile
 fn wahl_polar(v: V) -> vec4<f32> {
   let d = sd(v.rel, v.mitte.zw, v.art.x);
-  var c = dh(vec4<f32>(0.1490, 0.5059, 0.5922, 0.5000), vec4<f32>(0.0000, 0.4745, 0.3569, 0.1700)) * (1.0 + 0.35 * v.p.y);
-  c = ueber(c, dh(vec4<f32>(1.0000, 1.0000, 1.0000, 0.1200), vec4<f32>(0.0)) * hinein(v.rel, v.mitte.zw, v.art.x, vec2<f32>(0.0, 1.0), 0.0, 0.0));
-  return c * deck(d) * v.p.w;
+  var c = u.st.wahl * (1.0 + 0.35 * v.p.y);
+  c = ueber(c, u.st.wahl_saum * hinein(v.rel, v.mitte.zw, v.art.x, vec2<f32>(0.0, 1.0), 0.0, 0.0));
+  return ton4(c, 1.0) * deck(d) * v.p.w;
 }
 // Was in einer Vertiefung gleitet: rund der weisse Knopf eines Schalters, breit das gewaehlte Feld in Mint
 fn kappe_polar(v: V) -> vec4<f32> {
@@ -127,22 +138,22 @@ fn kappe_polar(v: V) -> vec4<f32> {
   let r = v.art.x;
   let d = sd(v.rel, h, r);
   let rund = h.x < h.y * 1.2;
-  var c = select(dh(vec4<f32>(0.4902, 0.6824, 0.7373, 0.4000), vec4<f32>(1.0000, 1.0000, 1.0000, 1.0000)) * heraus(v.rel, h, r, vec2<f32>(-2.0), 5.0), vec4<f32>(0.0), rund);
-  c = ueber(c, select(dh(vec4<f32>(0.0000, 0.0039, 0.0078, 0.8800), vec4<f32>(0.1804, 0.3647, 0.4157, 0.3400)), voll(vec4<f32>(0.0000, 0.0000, 0.0000, 0.4500)), rund) * heraus(v.rel, h, r, select(vec2<f32>(3.0), vec2<f32>(0.0, 2.0), rund), select(7.0, 4.0, rund)));
+  var c = select(u.st.taste_licht * heraus(v.rel, h, r, -2.0 * u.st.licht.xy, 5.0), vec4<f32>(0.0), rund);
+  c = ueber(c, select(u.st.kappe_schatten, vec4<f32>(0.0, 0.0, 0.0, 0.45), rund) * heraus(v.rel, h, r, select(3.0 * u.st.licht.xy, vec2<f32>(0.0, 2.0), rund), select(7.0, 4.0, rund)));
   c = c * (1.0 - deck(d));
-  let t = strecke(v.rel, h, W145);
-  var g = mix(mix(vec4<f32>(0.7176, 0.9490, 0.8706, 1.0000), vec4<f32>(0.4941, 0.9137, 0.7882, 1.0000), t), mix(vec4<f32>(0.1020, 0.5569, 0.4510, 1.0000), vec4<f32>(0.0000, 0.4745, 0.3569, 1.0000), t), u.modus.x);
-  if (rund) { g = mix(vec4<f32>(1.0000, 1.0000, 1.0000, 1.0000), vec4<f32>(0.8510, 0.8863, 0.8980, 1.0000), t); }
-  g = ueber(g, voll(vec4<f32>(1.0000, 1.0000, 1.0000, 1.0000)) * hinein(v.rel, h, r, vec2<f32>(1.0), 0.0, 0.0) * mix(1.0, 0.45, u.modus.x));
-  return ueber(c, vec4<f32>(g.rgb * (1.0 - 0.05 * v.p.z), g.a) * deck(d)) * v.p.w;
+  let t = strecke(v.rel, h, W145 * u.st.licht.xy);
+  var g = mix(u.st.kappe_a, u.st.kappe_b, t);
+  if (rund) { g = mix(u.st.knauf_a, u.st.knauf_b, t); }
+  g = ueber(g, voll(vec4<f32>(1.0000, 1.0000, 1.0000, 1.0000)) * hinein(v.rel, h, r, u.st.licht.xy, 0.0, 0.0) * mix(1.0, 0.45, u.modus.x));
+  return ton4(ueber(c, vec4<f32>(g.rgb * (1.0 - 0.05 * v.p.z), g.a) * deck(d)), 1.0) * v.p.w;
 }
 fn vertieft(rel: vec2<f32>, h: vec2<f32>, r: f32, kraft: f32) -> vec4<f32> {
   let d = sd(rel, h, r);
   let f = clamp(min(h.x, h.y) / 14.0, 0.3, 1.0);
-  var g = dh(vec4<f32>(0.0000, 0.0118, 0.0196, 0.5000), vec4<f32>(0.2196, 0.4235, 0.4784, 0.1300)) * kraft;
-  g = ueber(g, dh(vec4<f32>(0.6000, 0.7765, 0.8314, 0.1600), vec4<f32>(1.0000, 1.0000, 1.0000, 0.8500)) * hinein(rel, h, r, vec2<f32>(mix(-1.0, -1.5, u.modus.x)), 0.0, 0.0));
-  g = ueber(g, dh(vec4<f32>(0.0000, 0.0039, 0.0039, 0.7500), vec4<f32>(0.1020, 0.3098, 0.3647, 0.2400)) * kraft * hinein(rel, h, r, vec2<f32>(3.0) * f, mix(7.0, 6.0, u.modus.x) * f, 0.0));
-  return ueber(dh(vec4<f32>(0.0000, 0.0039, 0.0039, 0.4000), vec4<f32>(0.0)) * kraft * deck(abs(d - 0.25) - 0.25), g * deck(d));
+  var g = u.st.mulde * kraft;
+  g = ueber(g, u.st.mulde_licht * hinein(rel, h, r, mix(-1.0, -1.5, u.modus.x) * u.st.licht.xy, 0.0, 0.0));
+  g = ueber(g, u.st.mulde_schatten * kraft * hinein(rel, h, r, 3.0 * u.st.licht.xy * f, mix(7.0, 6.0, u.modus.x) * f, 0.0));
+  return ton4(ueber(u.st.mulde_saum * kraft * deck(abs(d - 0.25) - 0.25), g * deck(d)), 1.0);
 }
 // Mulde: bunt gefuellt ist es ein eingeschalteter Schalter
 fn mulde_polar(v: V) -> vec4<f32> {
@@ -153,13 +164,13 @@ fn mulde_polar(v: V) -> vec4<f32> {
   var c = vertieft(v.rel, h, r, clamp(v.a.a / mix(0.4, 0.103, u.modus.x), 0.35, 1.0));
   if (bunt > 0.0) {
     let t = clamp(v.rel.y / (2.0 * h.y) + 0.5, 0.0, 1.0);
-    var g = rot4(mix(vec4<f32>(0.6627, 0.0588, 0.1373, 1.0000), vec4<f32>(0.8941, 0.1922, 0.2314, 1.0000), t));
-    g = ueber(g, rot4(voll(vec4<f32>(0.2745, 0.0000, 0.0235, 0.6000))) * hinein(v.rel, h, r, vec2<f32>(0.0, 2.0), 4.0, 0.0)) * deck(sd(v.rel, h, r));
+    var g = rot4(mix(u.st.rot_druck_a, u.st.schalter_b, t));
+    g = ueber(g, rot4(u.st.schalter_schatten) * hinein(v.rel, h, r, vec2<f32>(0.0, 2.0), 4.0, 0.0)) * deck(sd(v.rel, h, r));
     c = mix(c, g, bunt);
   }
   return c * v.p.w;
 }
-fn balkenrot(t: f32) -> vec3<f32> { return rot_(mix(mix(vec4<f32>(1.0000, 0.4784, 0.4314, 1.0000).rgb, vec4<f32>(0.8902, 0.1490, 0.2118, 1.0000).rgb, clamp(t / 0.55, 0.0, 1.0)), vec4<f32>(0.7882, 0.0824, 0.1647, 1.0000).rgb, clamp((t - 0.55) / 0.45, 0.0, 1.0))); }
+fn balkenrot(t: f32) -> vec3<f32> { return rot_(mix(mix(u.st.balken_a.rgb, u.st.balken_b.rgb, clamp(t / 0.55, 0.0, 1.0)), u.st.balken_c.rgb, clamp((t - 0.55) / 0.45, 0.0, 1.0))); }
 // Balken: p.x Wert, p.y Warnung, p.z 1 fuer Messwerte in der Zweitfarbe
 fn rinne_polar(v: V) -> vec4<f32> {
   let h = v.mitte.zw;
@@ -168,7 +179,7 @@ fn rinne_polar(v: V) -> vec4<f32> {
   let hi = vec2<f32>(max(bis * 0.5, h.y), h.y);
   let q = v.rel - vec2<f32>(-h.x + hi.x, 0.0);
   let t = clamp(v.rel.y / (2.0 * h.y) + 0.5, 0.0, 1.0);
-  let farbe = mix(balkenrot(t), mix(vec4<f32>(0.4941, 0.9137, 0.7882, 1.0000).rgb, vec4<f32>(0.0000, 0.4745, 0.3569, 1.0000).rgb, u.modus.x), v.p.z * (1.0 - step(0.5, v.p.y)));
+  let farbe = mix(balkenrot(t), ton3(u.st.zweit.rgb, u.ton.xyz), v.p.z * (1.0 - step(0.5, v.p.y)));
   c = ueber(c, vec4<f32>(farbe, 1.0) * deck(sd(q, hi, h.y)) * step(0.002, v.p.x));
   return c * v.p.w;
 }
@@ -176,15 +187,16 @@ fn rinne_polar(v: V) -> vec4<f32> {
 fn rahmen_polar(v: V, d: f32) -> vec4<f32> {
   let h = v.mitte.zw;
   let r = v.art.x;
-  var c = dh(vec4<f32>(0.4902, 0.6824, 0.7373, 0.4000), vec4<f32>(1.0000, 1.0000, 1.0000, 1.0000)) * heraus(v.rel, h, r, vec2<f32>(-4.0), 12.0);
-  c = ueber(c, dh(vec4<f32>(0.0000, 0.0039, 0.0078, 0.8800), vec4<f32>(0.1804, 0.3647, 0.4157, 0.3400)) * heraus(v.rel, h, r, vec2<f32>(7.0, 9.0), 20.0)) * (1.0 - deck(d));
-  let t = strecke(v.rel, h, W150);
-  var g = mix(vec4<f32>(0.2941, 0.4118, 0.4431, 1.0000), vec4<f32>(0.0902, 0.1647, 0.1843, 1.0000), clamp(t / 0.16, 0.0, 1.0));
-  g = mix(g, vec4<f32>(0.0392, 0.0980, 0.1137, 1.0000), clamp((t - 0.16) / 0.68, 0.0, 1.0));
-  g = mix(g, vec4<f32>(0.1490, 0.2588, 0.2902, 1.0000), clamp((t - 0.84) / 0.16, 0.0, 1.0));
-  g = ueber(g, voll(vec4<f32>(0.0000, 0.0000, 0.0000, 0.4000)) * hinein(v.rel, h, r, vec2<f32>(-1.0), 0.0, 0.0));
-  g = ueber(g, voll(vec4<f32>(1.0000, 0.9255, 0.8039, 0.5500)) * hinein(v.rel, h, r, vec2<f32>(1.0), 0.0, 0.0));
-  return ueber(c, g * deck(d));
+  // Licht und Schatten wie bei den Tasten
+  var c = u.st.rahmen_schatten * heraus(v.rel, h, r, vec2<f32>(2.0, 10.0) * u.st.licht.xy, 24.0);
+  c = ueber(c, u.st.rahmen_nah * heraus(v.rel, h, r, vec2<f32>(0.6, 2.6) * u.st.licht.xy, 6.0)) * (1.0 - deck(d));
+  let t = strecke(v.rel, h, W165 * u.st.licht.xy);
+  var g = mix(u.st.rahmen_a, u.st.rahmen_b, clamp(t / 0.16, 0.0, 1.0));
+  g = mix(g, u.st.rahmen_c, clamp((t - 0.16) / 0.68, 0.0, 1.0));
+  g = mix(g, u.st.rahmen_d, clamp((t - 0.84) / 0.16, 0.0, 1.0));
+  g = ueber(g, u.st.rahmen_naht * hinein(v.rel, h, r, -u.st.licht.xy, 0.0, 0.0));
+  g = ueber(g, u.st.rahmen_licht * hinein(v.rel, h, r, u.st.licht.xy, 0.0, 0.0));
+  return ton4(ueber(c, g * deck(d)), 1.0);
 }
 // Was auf den oberen Kanten liegt: a.x Jahreszeit (1 Winter, 2 Fruehling, 4 Herbst), a.y Nummer der Farbe, a.z Groesse, a.w Winkel
 fn liegt(v: V) -> vec4<f32> {

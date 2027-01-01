@@ -14,6 +14,8 @@
 #define StartMit "--fenster"
 ; So heisst der Eintrag beim Start mit Windows: nach der Kennung, nicht nach dem Namen
 #define Autostart2 "Lunox-Capture"
+; Erst das Fenster, dann der Teil neben der Uhr
+#define Zumachen "Lunox-Capture-Fenster|LunoxCaptureDienst"
 #include "lunox.iss"
 
 #ifndef Probe
@@ -33,3 +35,7 @@ Root: HKCU; Subkey: "Software\Classes\Lunox-Capture.Screenshot"; ValueType: none
 WizardImageFile=seite.png
 WizardSmallImageFile=klein.png
 WizardSmallImageBackColor=none
+; Ohne diese Zeilen kaeme im dunklen Windows das Standardbild von Inno Setup
+WizardImageFileDynamicDark=seite.png
+WizardSmallImageFileDynamicDark=klein.png
+WizardSmallImageBackColorDynamicDark=none
